@@ -65,15 +65,6 @@ class ApplicationService {
                     { length: sanitizedAnswer.length }
                 );
             }
-
-            if (sanitizedAnswer.trim().length < 10) {
-                throw createError(
-                    'Answer too short',
-                    ErrorTypes.VALIDATION,
-                    'Please provide meaningful answers (at least 10 characters).',
-                    { length: sanitizedAnswer.length }
-                );
-            }
         }
 
         return true;
