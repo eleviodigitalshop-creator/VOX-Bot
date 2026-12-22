@@ -46,22 +46,22 @@ export function startVoxCounters(client, guildId) {
   const sync = async () => {
     if (running) return;
     running = true;
+    logger.info(`[VOX] sync() entered for guild ${guildId}`);
 
     try {
-      const guild = await client.guilds.fetch(guildId).catch((err) => {
-        logger.error(`[VOX] Failed to fetch guild ${guildId}:`, err.message);
-        return null;
-      });
-      if (!guild) return;
+      const guild = await client.guilds.fetch(guildId);
+      logger.info(`[VOX] guild fetched: ${guild.name} (members=${guild.memberCount})`);
 
-      const me = guild.members.me || (await guild.members.fetchMe().catch(() => null));
-      if (!me?.permissions.has(PermissionFlagsBits.ManageChannels)) {
+      const me = guild.members.me || (await guild.members.fetchMe());
+      logger.info(`[VOX] manageChannels=${me.permissions.has(PermissionFlagsBits.ManageChannels)}`);
+
+      if (!me.permissions.has(PermissionFlagsBits.ManageChannels)) {
         logger.error(`[VOX] Bot is missing Manage Channels permission in guild ${guildId}`);
         return;
       }
 
-      await guild.members.fetch().catch((err) => {
-        logger.warn(`[VOX] guild.members.fetch() warning:`, err.message);
+      guild.members.fetch().catch((err) => {
+        logger.warn(`[VOX] guild.members.fetch() warning: ${err.message}`);
       });
 
       let category = guild.channels.cache.find(
@@ -91,19 +91,13 @@ export function startVoxCounters(client, guildId) {
       COUNTER_CHANNELS.boosts.id = boostsCh.id;
       COUNTER_CHANNELS.motto.id = mottoCh.id;
 
-      if (membersCh.name !== membersTarget) {
-        await membersCh.setName(membersTarget, 'VOX stats sync');
-      }
-      if (boostsCh.name !== boostsTarget) {
-        await boostsCh.setName(boostsTarget, 'VOX stats sync');
-      }
-      if (mottoCh.name !== mottoTarget) {
-        await mottoCh.setName(mottoTarget, 'VOX stats sync');
-      }
+      if (membersCh.name !== membersTarget) await membersCh.setName(membersTarget, 'VOX stats sync');
+      if (boostsCh.name !== boostsTarget) await boostsCh.setName(boostsTarget, 'VOX stats sync');
+      if (mottoCh.name !== mottoTarget) await mottoCh.setName(mottoTarget, 'VOX stats sync');
 
       logger.info(`[VOX] Synced counters: ${membersTarget} | ${boostsTarget} | ${mottoTarget}`);
     } catch (error) {
-      logger.error('[VOX] Counter sync failed:', error);
+      logger.error(`[VOX] Counter sync failed: ${error?.code || ''} ${error?.message || error}`);
     } finally {
       running = false;
     }
