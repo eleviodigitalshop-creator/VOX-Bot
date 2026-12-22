@@ -92,7 +92,7 @@ class TitanBot extends Client {
 
       initializeMusic(this);
 
-      this.once('clientReady', () => {
+      this.once('ready', () => {
         if (this.voxCountersStarted) return;
         this.voxCountersStarted = true;
 
