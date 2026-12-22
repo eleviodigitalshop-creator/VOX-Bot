@@ -46,6 +46,7 @@ export function startVoxCounters(client, guildId) {
   const sync = async () => {
     if (running) return;
     running = true;
+    console.log(`[VOX-RAW] sync entered ${guildId}`);
     logger.info(`[VOX] sync() entered for guild ${guildId}`);
 
     try {
@@ -97,6 +98,7 @@ export function startVoxCounters(client, guildId) {
 
       logger.info(`[VOX] Synced counters: ${membersTarget} | ${boostsTarget} | ${mottoTarget}`);
     } catch (error) {
+      console.error('[VOX-RAW] Counter sync failed:', error);
       logger.error(`[VOX] Counter sync failed: ${error?.code || ''} ${error?.message || error}`);
     } finally {
       running = false;
