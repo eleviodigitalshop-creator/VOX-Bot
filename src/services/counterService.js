@@ -30,11 +30,15 @@ async function ensureLockedVoice(guild, categoryId, name, existingId) {
       permissionOverwrites: overwrites,
       reason: 'VOX live stats counter channel',
     });
+    console.log(`[VOX-RAW] created channel "${name}" (${channel.id})`);
     logger.info(`[VOX] Created counter channel "${name}" (${channel.id})`);
   } else {
     await channel.permissionOverwrites
       .set(overwrites, 'VOX keep stats channel locked')
-      .catch((err) => logger.warn(`[VOX] Permission overwrite failed on ${channel.id}:`, err.message));
+      .catch((err) => {
+        console.warn(`[VOX-RAW] overwrite failed ${channel.id}: ${err.message}`);
+        logger.warn(`[VOX] Permission overwrite failed on ${channel.id}:`, err.message);
+      });
   }
 
   return channel;
@@ -51,17 +55,22 @@ export function startVoxCounters(client, guildId) {
 
     try {
       const guild = await client.guilds.fetch(guildId);
+      console.log(`[VOX-RAW] guild ok: ${guild.name} (members=${guild.memberCount})`);
       logger.info(`[VOX] guild fetched: ${guild.name} (members=${guild.memberCount})`);
 
       const me = guild.members.me || (await guild.members.fetchMe());
-      logger.info(`[VOX] manageChannels=${me.permissions.has(PermissionFlagsBits.ManageChannels)}`);
+      const hasManageChannels = Boolean(me?.permissions?.has(PermissionFlagsBits.ManageChannels));
+      console.log(`[VOX-RAW] perm manageChannels=${hasManageChannels}`);
+      logger.info(`[VOX] manageChannels=${hasManageChannels}`);
 
-      if (!me.permissions.has(PermissionFlagsBits.ManageChannels)) {
+      if (!hasManageChannels) {
+        console.error(`[VOX-RAW] missing Manage Channels in guild ${guildId}`);
         logger.error(`[VOX] Bot is missing Manage Channels permission in guild ${guildId}`);
         return;
       }
 
       guild.members.fetch().catch((err) => {
+        console.warn(`[VOX-RAW] members.fetch warning: ${err.message}`);
         logger.warn(`[VOX] guild.members.fetch() warning: ${err.message}`);
       });
 
@@ -74,6 +83,7 @@ export function startVoxCounters(client, guildId) {
           type: ChannelType.GuildCategory,
           reason: 'VOX stats category',
         });
+        console.log(`[VOX-RAW] created category "${COUNTER_CHANNELS.categoryName}" (${category.id})`);
         logger.info(`[VOX] Created category "${COUNTER_CHANNELS.categoryName}" (${category.id})`);
       }
 
@@ -96,6 +106,7 @@ export function startVoxCounters(client, guildId) {
       if (boostsCh.name !== boostsTarget) await boostsCh.setName(boostsTarget, 'VOX stats sync');
       if (mottoCh.name !== mottoTarget) await mottoCh.setName(mottoTarget, 'VOX stats sync');
 
+      console.log(`[VOX-RAW] synced: ${membersTarget} | ${boostsTarget} | ${mottoTarget}`);
       logger.info(`[VOX] Synced counters: ${membersTarget} | ${boostsTarget} | ${mottoTarget}`);
     } catch (error) {
       console.error('[VOX-RAW] Counter sync failed:', error);
