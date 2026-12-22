@@ -1,4 +1,5 @@
 import { ChannelType, PermissionFlagsBits } from 'discord.js';
+import { logger } from '../utils/logger.js';
 
 const COUNTER_CHANNELS = {
   categoryName: 'VOX · STATS',
@@ -9,7 +10,9 @@ const COUNTER_CHANNELS = {
 };
 
 async function ensureLockedVoice(guild, categoryId, name, existingId) {
-  let channel = existingId ? guild.channels.cache.get(existingId) : null;
+  let channel = existingId
+    ? guild.channels.cache.get(existingId) || (await guild.channels.fetch(existingId).catch(() => null))
+    : null;
 
   const overwrites = [
     {
@@ -27,65 +30,82 @@ async function ensureLockedVoice(guild, categoryId, name, existingId) {
       permissionOverwrites: overwrites,
       reason: 'VOX live stats counter channel',
     });
+    logger.info(`[VOX] Created counter channel "${name}" (${channel.id})`);
   } else {
-    await channel.permissionOverwrites.set(overwrites, 'VOX keep stats channel locked').catch(() => {});
+    await channel.permissionOverwrites
+      .set(overwrites, 'VOX keep stats channel locked')
+      .catch((err) => logger.warn(`[VOX] Permission overwrite failed on ${channel.id}:`, err.message));
   }
 
   return channel;
 }
 
 export function startVoxCounters(client, guildId) {
+  let running = false;
+
   const sync = async () => {
-    const guild = await client.guilds.fetch(guildId).catch(() => null);
-    if (!guild) return;
+    if (running) return;
+    running = true;
 
-    await guild.members.fetch().catch(() => null);
+    try {
+      const guild = await client.guilds.fetch(guildId).catch((err) => {
+        logger.error(`[VOX] Failed to fetch guild ${guildId}:`, err.message);
+        return null;
+      });
+      if (!guild) return;
 
-    let category = guild.channels.cache.find(
-      (c) => c.type === ChannelType.GuildCategory && c.name === COUNTER_CHANNELS.categoryName
-    );
-    if (!category) {
-      category = await guild.channels.create({
-        name: COUNTER_CHANNELS.categoryName,
-        type: ChannelType.GuildCategory,
-        reason: 'VOX stats category',
-      }).catch(() => null);
-    }
+      const me = guild.members.me || (await guild.members.fetchMe().catch(() => null));
+      if (!me?.permissions.has(PermissionFlagsBits.ManageChannels)) {
+        logger.error(`[VOX] Bot is missing Manage Channels permission in guild ${guildId}`);
+        return;
+      }
 
-    const total = guild.memberCount;
-    const boosts = guild.premiumSubscriptionCount ?? 0;
+      await guild.members.fetch().catch((err) => {
+        logger.warn(`[VOX] guild.members.fetch() warning:`, err.message);
+      });
 
-    const membersCh = await ensureLockedVoice(
-      guild,
-      category?.id ?? null,
-      `${COUNTER_CHANNELS.members.prefix}${total}`,
-      COUNTER_CHANNELS.members.id
-    );
-    const boostsCh = await ensureLockedVoice(
-      guild,
-      category?.id ?? null,
-      `${COUNTER_CHANNELS.boosts.prefix}${boosts}`,
-      COUNTER_CHANNELS.boosts.id
-    );
-    const mottoCh = await ensureLockedVoice(
-      guild,
-      category?.id ?? null,
-      COUNTER_CHANNELS.motto.label,
-      COUNTER_CHANNELS.motto.id
-    );
+      let category = guild.channels.cache.find(
+        (c) => c.type === ChannelType.GuildCategory && c.name === COUNTER_CHANNELS.categoryName
+      );
+      if (!category) {
+        category = await guild.channels.create({
+          name: COUNTER_CHANNELS.categoryName,
+          type: ChannelType.GuildCategory,
+          reason: 'VOX stats category',
+        });
+        logger.info(`[VOX] Created category "${COUNTER_CHANNELS.categoryName}" (${category.id})`);
+      }
 
-    COUNTER_CHANNELS.members.id = membersCh.id;
-    COUNTER_CHANNELS.boosts.id = boostsCh.id;
-    COUNTER_CHANNELS.motto.id = mottoCh.id;
+      const total = guild.memberCount;
+      const boosts = guild.premiumSubscriptionCount ?? 0;
 
-    const targetMembersName = `${COUNTER_CHANNELS.members.prefix}${total}`;
-    if (membersCh.name !== targetMembersName) {
-      await membersCh.setName(targetMembersName, 'VOX stats sync').catch(() => {});
-    }
+      const membersTarget = `${COUNTER_CHANNELS.members.prefix}${total}`;
+      const boostsTarget = `${COUNTER_CHANNELS.boosts.prefix}${boosts}`;
+      const mottoTarget = COUNTER_CHANNELS.motto.label;
 
-    const targetBoostsName = `${COUNTER_CHANNELS.boosts.prefix}${boosts}`;
-    if (boostsCh.name !== targetBoostsName) {
-      await boostsCh.setName(targetBoostsName, 'VOX stats sync').catch(() => {});
+      const membersCh = await ensureLockedVoice(guild, category.id, membersTarget, COUNTER_CHANNELS.members.id);
+      const boostsCh = await ensureLockedVoice(guild, category.id, boostsTarget, COUNTER_CHANNELS.boosts.id);
+      const mottoCh = await ensureLockedVoice(guild, category.id, mottoTarget, COUNTER_CHANNELS.motto.id);
+
+      COUNTER_CHANNELS.members.id = membersCh.id;
+      COUNTER_CHANNELS.boosts.id = boostsCh.id;
+      COUNTER_CHANNELS.motto.id = mottoCh.id;
+
+      if (membersCh.name !== membersTarget) {
+        await membersCh.setName(membersTarget, 'VOX stats sync');
+      }
+      if (boostsCh.name !== boostsTarget) {
+        await boostsCh.setName(boostsTarget, 'VOX stats sync');
+      }
+      if (mottoCh.name !== mottoTarget) {
+        await mottoCh.setName(mottoTarget, 'VOX stats sync');
+      }
+
+      logger.info(`[VOX] Synced counters: ${membersTarget} | ${boostsTarget} | ${mottoTarget}`);
+    } catch (error) {
+      logger.error('[VOX] Counter sync failed:', error);
+    } finally {
+      running = false;
     }
   };
 
