@@ -5,7 +5,6 @@ const COUNTER_CHANNELS = {
   categoryName: 'VOX · STATS',
   members: { id: process.env.STATS_MEMBERS_CH_ID || null, prefix: 'Members: ' },
   boosts: { id: process.env.STATS_BOOSTS_CH_ID || null, prefix: 'Boosts: ' },
-  motto: { id: process.env.STATS_MOTTO_CH_ID || null, label: 'the world is yours.' },
   intervalMs: 10 * 60 * 1000, // 10 min — evită rate-limit-ul pe channel.setName
 };
 
@@ -90,7 +89,6 @@ export function startVoxCounters(client, guildId) {
 
       const membersTarget = `${COUNTER_CHANNELS.members.prefix}${total}`;
       const boostsTarget = `${COUNTER_CHANNELS.boosts.prefix}${boosts}`;
-      const mottoTarget = COUNTER_CHANNELS.motto.label;
 
       const membersCh = await ensureLockedVoice(
         guild,
@@ -106,23 +104,14 @@ export function startVoxCounters(client, guildId) {
         COUNTER_CHANNELS.boosts.id,
         (ch) => ch.name.startsWith(COUNTER_CHANNELS.boosts.prefix)
       );
-      const mottoCh = await ensureLockedVoice(
-        guild,
-        category.id,
-        mottoTarget,
-        COUNTER_CHANNELS.motto.id,
-        (ch) => ch.name === COUNTER_CHANNELS.motto.label
-      );
 
       COUNTER_CHANNELS.members.id = membersCh.id;
       COUNTER_CHANNELS.boosts.id = boostsCh.id;
-      COUNTER_CHANNELS.motto.id = mottoCh.id;
 
       if (membersCh.name !== membersTarget) await membersCh.setName(membersTarget, 'VOX stats sync');
       if (boostsCh.name !== boostsTarget) await boostsCh.setName(boostsTarget, 'VOX stats sync');
-      if (mottoCh.name !== mottoTarget) await mottoCh.setName(mottoTarget, 'VOX stats sync');
 
-      logger.info(`[VOX] Synced counters: ${membersTarget} | ${boostsTarget} | ${mottoTarget}`);
+      logger.info(`[VOX] Synced counters: ${membersTarget} | ${boostsTarget}`);
     } catch (error) {
       logger.error(`[VOX] Counter sync failed: ${error?.code || ''} ${error?.message || error}`);
     } finally {
