@@ -7,12 +7,16 @@ import { InteractionHelper } from '../../utils/interactionHelper.js';
 const MAX_TIMEOUT_MS = 28 * 24 * 60 * 60 * 1000; // 28 days (Discord limit)
 
 function parseDuration(input) {
-    if (!input) return null;
-    const match = input.trim().toLowerCase().match(/^(\d+)\s*(s|sec|m|min|h|hr|d|w)$/);
+    if (!input || typeof input !== 'string') return null;
+
+    const trimmed = input.trim().toLowerCase();
+    const match = trimmed.match(/^(\d+)\s*(s|sec|m|min|h|hr|d|w)$/);
     if (!match) return null;
 
     const value = Number(match[1]);
     const unit = match[2];
+
+    if (!Number.isFinite(value) || value <= 0) return null;
 
     const multipliers = {
         s: 1000,
@@ -25,9 +29,7 @@ function parseDuration(input) {
         w: 7 * 24 * 60 * 60 * 1000,
     };
 
-    const ms = value * multipliers[unit];
-    if (!Number.isFinite(ms) || ms <= 0 || ms > MAX_TIMEOUT_MS) return null;
-    return ms;
+    return value * multipliers[unit];
 }
 
 export default {
@@ -43,14 +45,11 @@ export default {
         .addStringOption((option) =>
             option
                 .setName('time')
-                .setDescription('Duration (e.g. 10m, 2h, 1d, 7d; max 28d)')
+                .setDescription('Duration (e.g. 10m, 2h, 1d, up to 28d)')
                 .setRequired(true),
         )
         .addStringOption((option) =>
-            option
-                .setName('reason')
-                .setDescription('Reason for muting the user')
-                .setRequired(false),
+            option.setName('reason').setDescription('Reason for muting the user'),
         )
         .setDefaultMemberPermissions(PermissionFlagsBits.ModerateMembers),
     category: 'moderation',
@@ -71,11 +70,12 @@ export default {
         const timeInput = interaction.options.getString('time');
         const reason = interaction.options.getString('reason') || 'No reason provided';
 
-        if (!targetUser || !member) {
+        if (!targetUser) {
             throw new TitanBotError(
-                'Target not found',
+                'Missing target user',
                 ErrorTypes.USER_INPUT,
-                'The target user is not currently in this server.',
+                'You must specify a user to mute.',
+                { subtype: 'invalid_user' },
             );
         }
 
@@ -95,12 +95,28 @@ export default {
             );
         }
 
+        if (!member) {
+            throw new TitanBotError(
+                'Target not found',
+                ErrorTypes.USER_INPUT,
+                'The target user is not currently in this server.',
+            );
+        }
+
         const durationMs = parseDuration(timeInput);
         if (!durationMs) {
             throw new TitanBotError(
                 'Invalid duration',
                 ErrorTypes.USER_INPUT,
-                'Invalid time format. Use something like `10m`, `2h`, `1d`, or `7d` (max 28 days).',
+                'Invalid duration format. Use something like `10m`, `2h`, `1d`, or `1w`.',
+            );
+        }
+
+        if (durationMs > MAX_TIMEOUT_MS) {
+            throw new TitanBotError(
+                'Duration too long',
+                ErrorTypes.VALIDATION,
+                'Discord timeouts cannot exceed 28 days.',
             );
         }
 
@@ -115,13 +131,11 @@ export default {
         const auditReason = `${reason} — by ${interaction.user.tag}`;
         await member.timeout(durationMs, auditReason);
 
-        const expiresAtUnix = Math.floor((Date.now() + durationMs) / 1000);
-
         await InteractionHelper.safeEditReply(interaction, {
             embeds: [
                 successEmbed(
                     `🔇 **Muted** ${targetUser.tag}.`,
-                    `**Duration:** ${timeInput} (expires <t:${expiresAtUnix}:R>)\n**Reason:** ${reason}`,
+                    `**Duration:** ${timeInput}\n**Reason:** ${reason}`,
                 ),
             ],
         });
