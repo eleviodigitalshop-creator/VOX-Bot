@@ -3,7 +3,7 @@ import { successEmbed } from '../../utils/embeds.js';
 import { logger } from '../../utils/logger.js';
 import { TitanBotError, ErrorTypes } from '../../utils/errorHandler.js';
 import { InteractionHelper } from '../../utils/interactionHelper.js';
-import { getNextCaseLabel } from '../../utils/caseCounter.js';
+import { getRestrictCaseLabel } from '../../utils/caseCounter.js';
 
 const actionChoices = [
     { name: 'Add', value: 'add' },
@@ -108,7 +108,12 @@ export default {
 
         let caseLabel = 'Restrict - #N/A';
         try {
-            caseLabel = await getNextCaseLabel(interaction.guildId, 'Restrict');
+            caseLabel = await getRestrictCaseLabel(
+                interaction.guildId,
+                targetUser.id,
+                action,
+                'Restrict',
+            );
         } catch (err) {
             logger.warn('Failed to generate case label', { error: err?.message });
         }
