@@ -1,19 +1,14 @@
 import { SlashCommandBuilder, PermissionFlagsBits } from 'discord.js';
-import crypto from 'node:crypto';
 import { successEmbed } from '../../utils/embeds.js';
 import { logger } from '../../utils/logger.js';
 import { TitanBotError, ErrorTypes } from '../../utils/errorHandler.js';
 import { InteractionHelper } from '../../utils/interactionHelper.js';
+import { getNextCaseLabel } from '../../utils/caseCounter.js';
 
 const actionChoices = [
     { name: 'Add', value: 'add' },
     { name: 'Remove', value: 'remove' },
 ];
-
-function generateCaseId() {
-    const suffix = crypto.randomBytes(2).toString('hex').toUpperCase();
-    return `RST-${Date.now().toString(36).toUpperCase()}-${suffix}`;
-}
 
 export default {
     data: new SlashCommandBuilder()
@@ -110,9 +105,15 @@ export default {
 
         const hasRole = member.roles.cache.has(role.id);
         const action = requestedAction || (hasRole ? 'remove' : 'add');
-        const caseId = generateCaseId();
 
-        const auditReason = `[${caseId}] ${reason} — by ${interaction.user.tag}`;
+        let caseLabel = 'Restrict - #N/A';
+        try {
+            caseLabel = await getNextCaseLabel(interaction.guildId, 'Restrict');
+        } catch (err) {
+            logger.warn('Failed to generate case label', { error: err?.message });
+        }
+
+        const auditReason = `[${caseLabel}] ${reason} — by ${interaction.user.tag}`;
         if (action === 'add') {
             await member.roles.add(role, auditReason);
         } else {
@@ -125,7 +126,7 @@ export default {
             embeds: [
                 successEmbed(
                     `${actionLabel} ${targetUser.tag}.`,
-                    `**Reason:** ${reason}\n**Case ID:** #${caseId}`,
+                    `**Reason:** ${reason}\n**Case ID:** ${caseLabel}`,
                 ),
             ],
         });
