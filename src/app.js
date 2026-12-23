@@ -3,12 +3,15 @@ import { Client, Collection, GatewayIntentBits } from 'discord.js';
 import { REST } from '@discordjs/rest';
 import express from 'express';
 import cron from 'node-cron';
+import pg from 'pg';
 
 import config from './config/application.js';
+import { resolvePostgresPoolConfig } from './config/database/postgres.js';
 import { initializeDatabase } from './utils/database.js';
 import { getGuildConfig } from './services/config/guildConfig.js';
 import { getServerCounters, saveServerCounters, updateCounter } from './services/serverstatsService.js';
 import { startVoxCounters } from './services/counterService.js';
+import { StaffStatsService } from './services/staffStatsService.js';
 import { logger, startupLog, shutdownLog } from './utils/logger.js';
 import { checkBirthdays } from './services/birthdayService.js';
 import { checkGiveaways } from './services/giveawayService.js';
@@ -19,6 +22,8 @@ import { shutdownMusic } from './services/music/playerHandler.js';
 import pkg from '../package.json' with { type: 'json' };
 import { EXPECTED_SCHEMA_VERSION, EXPECTED_SCHEMA_LABEL } from './config/database/schemaVersion.js';
 
+const { Pool } = pg;
+
 const VOX_COUNTER_CHANNEL_IDS = new Set(
   [
     process.env.STATS_MEMBERS_CH_ID,
@@ -26,6 +31,8 @@ const VOX_COUNTER_CHANNEL_IDS = new Set(
     process.env.STATS_MOTTO_CH_ID,
   ].filter(Boolean)
 );
+
+const DEFAULT_VOX_GUILD_ID = '1584152021429256376';
 
 class TitanBot extends Client {
   constructor() {
@@ -50,6 +57,9 @@ class TitanBot extends Client {
     this.modals = new Collection();
     this.cooldowns = new Collection();
     this.db = null;
+    this.staffStats = null;
+    this.staffStatsPool = null;
+    this.staffStatsVcFlushInterval = null;
     this.rest = new REST({ version: '10' }).setToken(config.bot.token);
     this.voxCountersStarted = false;
   }
@@ -77,6 +87,17 @@ class TitanBot extends Client {
         logger.warn('');
       } else {
         startupLog(`✅ Database Status: ${dbStatus.connectionType} (fully operational)`);
+
+        const guildId = process.env.GUILD_ID || this.config.bot?.guildId || DEFAULT_VOX_GUILD_ID;
+        this.staffStatsPool = new Pool(resolvePostgresPoolConfig());
+        this.staffStats = new StaffStatsService(this.staffStatsPool);
+        this.staffStats.startMonthlyResetScheduler(guildId);
+
+        this.staffStatsVcFlushInterval = setInterval(() => {
+          this.staffStats.flushActiveVcSessions().catch((err) =>
+            logger.warn('Failed to flush active VC sessions:', err.message)
+          );
+        }, 5 * 60 * 1000);
       }
 
       startupLog('Starting web server...');
@@ -359,6 +380,18 @@ class TitanBot extends Client {
     logger.info(`${'='.repeat(60)}`);
 
     try {
+      if (this.staffStatsVcFlushInterval) {
+        clearInterval(this.staffStatsVcFlushInterval);
+        this.staffStatsVcFlushInterval = null;
+      }
+      if (this.staffStats?.resetTimer) {
+        clearInterval(this.staffStats.resetTimer);
+        this.staffStats.resetTimer = null;
+      }
+      if (this.staffStats) {
+        await this.staffStats.flushActiveVcSessions().catch(() => {});
+      }
+
       logger.info('Stopping cron jobs...');
       cron.getTasks().forEach(task => task.stop());
       logger.info('✅ Cron jobs stopped');
@@ -371,6 +404,15 @@ class TitanBot extends Client {
         logger.info('Closing web server...');
         await new Promise((resolve) => this.webServer.close(resolve));
         logger.info('✅ Web server closed');
+      }
+
+      if (this.staffStatsPool) {
+        try {
+          await this.staffStatsPool.end();
+          logger.info('✅ Staff stats database pool closed');
+        } catch (error) {
+          logger.warn('Error closing staff stats pool:', error.message);
+        }
       }
 
       if (this.db && this.db.db) {
