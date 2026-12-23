@@ -12,7 +12,7 @@ const actionChoices = [
 
 export default {
     data: new SlashCommandBuilder()
-        .setName("restricted")
+        .setName("restrict")
         .setDescription("Toggle, add, or remove the Restricted role on a user.")
         .addUserOption((option) =>
             option
