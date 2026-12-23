@@ -4,7 +4,6 @@ import { logger } from '../../utils/logger.js';
 import { TitanBotError, ErrorTypes } from '../../utils/errorHandler.js';
 import { InteractionHelper } from '../../utils/interactionHelper.js';
 import { ModerationService } from '../../services/moderation/moderationService.js';
-import { botConfig } from '../../config/botConfig.js';
 
 const actionChoices = [
     { name: "Add", value: "add" },
@@ -82,15 +81,14 @@ export default {
         }
 
         const roleId =
-            config?.moderation?.restrictedRoleId ||
-            botConfig.moderation?.restrictedRoleId ||
-            process.env.RESTRICTED_ROLE_ID;
+            process.env.RESTRICTED_ROLE_ID ||
+            config?.moderation?.restrictedRoleId;
 
         if (!roleId) {
             throw new TitanBotError(
                 "Missing restricted role ID",
                 ErrorTypes.CONFIGURATION,
-                "Restricted role ID is not configured.",
+                "Restricted role ID is not configured (set RESTRICTED_ROLE_ID).",
             );
         }
 
