@@ -1,8 +1,10 @@
 import { SlashCommandBuilder, PermissionFlagsBits } from 'discord.js';
 import { successEmbed } from '../../utils/embeds.js';
+import { logger } from '../../utils/logger.js';
 import { InteractionHelper } from '../../utils/interactionHelper.js';
 import { ModerationService } from '../../services/moderation/moderationService.js';
 import { TitanBotError, ErrorTypes } from '../../utils/errorHandler.js';
+import { getNextCaseLabel } from '../../utils/caseCounter.js';
 
 export default {
     data: new SlashCommandBuilder()
@@ -48,18 +50,32 @@ export default {
             );
         }
 
+        let caseLabel = 'Ban - #N/A';
+        try {
+            caseLabel = await getNextCaseLabel(interaction.guildId, 'Ban');
+        } catch (err) {
+            logger.warn('Failed to generate ban case label', { error: err?.message });
+        }
+
         const result = await ModerationService.banUser({
             guild: interaction.guild,
             user,
             moderator: interaction.member,
-            reason,
+            reason: `[${caseLabel}] ${reason}`,
         });
+
+        const finalCaseId =
+            caseLabel !== 'Ban - #N/A'
+                ? caseLabel
+                : result?.caseId
+                    ? `Ban - #${result.caseId}`
+                    : 'Ban - #N/A';
 
         await InteractionHelper.universalReply(interaction, {
             embeds: [
                 successEmbed(
                     `🚫 **Banned** ${user.tag}`,
-                    `**Reason:** ${reason}\n**Case ID:** #${result.caseId}`,
+                    `**Reason:** ${reason}\n**Case ID:** ${finalCaseId}`,
                 ),
             ],
         });
