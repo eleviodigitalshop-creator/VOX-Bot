@@ -13,7 +13,7 @@ const actionChoices = [
 export default {
     data: new SlashCommandBuilder()
         .setName("restricted")
-        .setDescription("Add or remove the Restricted role on a user.")
+        .setDescription("Toggle, add, or remove the Restricted role on a user.")
         .addUserOption((option) =>
             option
                 .setName("target")
@@ -23,8 +23,8 @@ export default {
         .addStringOption((option) =>
             option
                 .setName("action")
-                .setDescription("Add or remove Restricted role")
-                .setRequired(true)
+                .setDescription("Optional: force Add or Remove (otherwise toggles automatically)")
+                .setRequired(false)
                 .addChoices(...actionChoices),
         )
         .addStringOption((option) =>
@@ -46,7 +46,7 @@ export default {
 
         const targetUser = interaction.options.getUser("target");
         const member = interaction.options.getMember("target");
-        const action = interaction.options.getString("action");
+        const requestedAction = interaction.options.getString("action");
         const reason = interaction.options.getString("reason") || "No reason provided";
 
         if (!targetUser) {
@@ -100,6 +100,9 @@ export default {
                 "The Restricted role does not exist on this server.",
             );
         }
+
+        const hasRole = member.roles.cache.has(role.id);
+        const action = requestedAction || (hasRole ? "remove" : "add");
 
         const auditReason = `${reason} — by ${interaction.user.tag}`;
         if (action === "add") {
