@@ -9,6 +9,7 @@ import {
   PermissionFlagsBits,
 } from 'discord.js';
 import { logTicketEvent } from '../utils/ticket/ticketLogging.js';
+import { pgDb } from '../utils/database.js';
 import { logger } from '../utils/logger.js';
 import {
   createTicketModalHandler,
@@ -78,9 +79,17 @@ export async function handleTicketCreateSelect(interaction, client) {
     return false;
   }
 
-  const db = client?.db;
-  if (!db || typeof db.query !== 'function') {
-    logger.error('ticketCreateHandler: client.db.query is not available', {
+  const sqlPool =
+    pgDb?.pool && typeof pgDb.pool.query === 'function'
+      ? pgDb.pool
+      : pgDb && typeof pgDb.query === 'function'
+        ? pgDb
+        : client?.db && typeof client.db.query === 'function'
+          ? client.db
+          : null;
+
+  if (!sqlPool) {
+    logger.error('ticketCreateHandler: pgDb.pool.query is not available', {
       guildId: interaction.guildId,
       userId: interaction.user.id,
       category,
@@ -92,7 +101,7 @@ export async function handleTicketCreateSelect(interaction, client) {
     return true;
   }
 
-  const existing = await db.query(
+  const existing = await sqlPool.query(
     `SELECT channel_id FROM tickets
      WHERE guild_id = $1 AND author_id = $2 AND category = $3 AND status = 'open'
      LIMIT 1`,
@@ -142,7 +151,7 @@ export async function handleTicketCreateSelect(interaction, client) {
     permissionOverwrites: overwrites,
   });
 
-  const insertRes = await db.query(
+  const insertRes = await sqlPool.query(
     `INSERT INTO tickets (guild_id, channel_id, author_id, category, status)
      VALUES ($1, $2, $3, $4, 'open')
      RETURNING id, channel_id, category, status`,
@@ -249,38 +258,4 @@ export default {
           await createTicketModalHandler.execute(interaction, client);
           return;
         }
-        if (id === 'ticket_close_modal') {
-          await closeTicketModalHandler.execute(interaction, client);
-          return;
-        }
-
-        const modalHandler = client.modals?.get(id);
-        if (modalHandler?.execute) {
-          await modalHandler.execute(interaction, client);
-          return;
-        }
-      }
-
-      if (interaction.isChatInputCommand()) {
-        const command = client.commands?.get(interaction.commandName);
-        if (command?.execute) {
-          await command.execute(interaction, client);
-          return;
-        }
-      }
-    } catch (error) {
-      logger.error('Error in interactionCreate:', error);
-      try {
-        const payload = {
-          content: 'A apărut o eroare la procesarea interacțiunii.',
-          flags: MessageFlags.Ephemeral,
-        };
-        if (interaction.deferred || interaction.replied) {
-          await interaction.followUp(payload);
-        } else {
-          await interaction.reply(payload);
-        }
-      } catch (_) {}
-    }
-  },
-};
+        if (id === 'ticket_close_
