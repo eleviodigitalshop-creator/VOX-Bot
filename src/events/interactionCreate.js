@@ -258,4 +258,38 @@ export default {
           await createTicketModalHandler.execute(interaction, client);
           return;
         }
-        if (id === 'ticket_close_
+        if (id === 'ticket_close_modal') {
+          await closeTicketModalHandler.execute(interaction, client);
+          return;
+        }
+
+        const modalHandler = client.modals?.get(id);
+        if (modalHandler?.execute) {
+          await modalHandler.execute(interaction, client);
+          return;
+        }
+      }
+
+      if (interaction.isChatInputCommand()) {
+        const command = client.commands?.get(interaction.commandName);
+        if (command?.execute) {
+          await command.execute(interaction, client);
+          return;
+        }
+      }
+    } catch (error) {
+      logger.error('Error in interactionCreate:', error);
+      try {
+        const payload = {
+          content: 'A apărut o eroare la procesarea interacțiunii.',
+          flags: MessageFlags.Ephemeral,
+        };
+        if (interaction.deferred || interaction.replied) {
+          await interaction.followUp(payload);
+        } else {
+          await interaction.reply(payload);
+        }
+      } catch (_) {}
+    }
+  },
+};
