@@ -9,7 +9,7 @@ import {
   PermissionFlagsBits,
 } from 'discord.js';
 import { logTicketEvent } from '../utils/ticket/ticketLogging.js';
-import { pgDb } from '../utils/database.js';
+import { pgDb, initializeDatabase } from '../utils/database.js';
 import { logger } from '../utils/logger.js';
 import {
   createTicketModalHandler,
@@ -68,6 +68,31 @@ function isSnowflake(id) {
   return typeof id === 'string' && /^\d{17,20}$/.test(id);
 }
 
+async function getSqlPool(client) {
+  if (pgDb?.pool && typeof pgDb.pool.query === 'function') {
+    return pgDb.pool;
+  }
+
+  if (typeof initializeDatabase === 'function') {
+    try {
+      await initializeDatabase();
+    } catch (err) {
+      logger.warn('ticketCreateHandler: initializeDatabase() failed:', err);
+    }
+  }
+
+  if (pgDb?.pool && typeof pgDb.pool.query === 'function') {
+    return pgDb.pool;
+  }
+  if (pgDb && typeof pgDb.query === 'function') {
+    return pgDb;
+  }
+  if (client?.db && typeof client.db.query === 'function') {
+    return client.db;
+  }
+  return null;
+}
+
 export async function handleTicketCreateSelect(interaction, client) {
   if (!interaction.isStringSelectMenu() || interaction.customId !== 'ticket:create') {
     return false;
@@ -79,20 +104,14 @@ export async function handleTicketCreateSelect(interaction, client) {
     return false;
   }
 
-  const sqlPool =
-    pgDb?.pool && typeof pgDb.pool.query === 'function'
-      ? pgDb.pool
-      : pgDb && typeof pgDb.query === 'function'
-        ? pgDb
-        : client?.db && typeof client.db.query === 'function'
-          ? client.db
-          : null;
-
+  const sqlPool = await getSqlPool(client);
   if (!sqlPool) {
     logger.error('ticketCreateHandler: pgDb.pool.query is not available', {
       guildId: interaction.guildId,
       userId: interaction.user.id,
       category,
+      lastFailureReason: pgDb?.lastFailureReason,
+      lastFailureMessage: pgDb?.lastFailureMessage,
     });
     await interaction.reply({
       content: 'Baza de date nu este disponibilă momentan. Încearcă din nou.',
@@ -102,8 +121,12 @@ export async function handleTicketCreateSelect(interaction, client) {
   }
 
   const existing = await sqlPool.query(
-    `SELECT channel_id FROM tickets
-     WHERE guild_id = $1 AND author_id = $2 AND category = $3 AND status = 'open'
+    `SELECT channel_id
+     FROM ticket_data
+     WHERE guild_id = $1
+       AND data->>'authorId' = $2
+       AND data->>'category' = $3
+       AND COALESCE(data->>'status', 'open') = 'open'
      LIMIT 1`,
     [interaction.guildId, interaction.user.id, category]
   );
@@ -151,14 +174,27 @@ export async function handleTicketCreateSelect(interaction, client) {
     permissionOverwrites: overwrites,
   });
 
-  const insertRes = await sqlPool.query(
-    `INSERT INTO tickets (guild_id, channel_id, author_id, category, status)
-     VALUES ($1, $2, $3, $4, 'open')
-     RETURNING id, channel_id, category, status`,
-    [interaction.guildId, channel.id, interaction.user.id, category]
+  const countRes = await sqlPool.query(
+    `SELECT COUNT(*)::int AS total FROM ticket_data WHERE guild_id = $1`,
+    [interaction.guildId]
   );
+  const ticketNumber = (countRes.rows[0]?.total || 0) + 1;
 
-  const ticket = insertRes.rows[0];
+  const ticketPayload = {
+    ticketNumber,
+    authorId: interaction.user.id,
+    category,
+    status: 'open',
+    createdAt: new Date().toISOString(),
+  };
+
+  await sqlPool.query(
+    `INSERT INTO ticket_data (guild_id, channel_id, data, created_at, updated_at)
+     VALUES ($1, $2, $3::jsonb, NOW(), NOW())
+     ON CONFLICT (channel_id) DO UPDATE
+       SET data = EXCLUDED.data, updated_at = NOW()`,
+    [interaction.guildId, channel.id, JSON.stringify(ticketPayload)]
+  );
 
   const row = new ActionRowBuilder().addComponents(
     new ButtonBuilder().setCustomId('ticket:claim').setLabel('Claim').setStyle(ButtonStyle.Secondary),
@@ -167,7 +203,7 @@ export async function handleTicketCreateSelect(interaction, client) {
 
   const embed = new EmbedBuilder()
     .setColor(cfg.secret ? 0x991b1b : 0x5865f2)
-    .setTitle(`${cfg.label} — #${ticket.id}`)
+    .setTitle(`${cfg.label} — #${ticketNumber}`)
     .setDescription(`Salut <@${interaction.user.id}>, scrie aici detaliile și dovezile.`)
     .setTimestamp();
 
@@ -180,7 +216,7 @@ export async function handleTicketCreateSelect(interaction, client) {
       type: 'open',
       category,
       ticketId: channel.id,
-      ticketNumber: ticket.id,
+      ticketNumber,
       userId: interaction.user.id,
     },
   });
