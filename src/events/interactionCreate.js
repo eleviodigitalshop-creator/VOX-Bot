@@ -167,18 +167,19 @@ export async function handleTicketCreateSelect(interaction, client) {
     });
   }
 
-  const channel = await interaction.guild.channels.create({
-    name: `${cfg.prefix}-${interaction.user.id}`.slice(0, 95),
-    type: ChannelType.GuildText,
-    parent: isSnowflake(cfg.parentId) ? cfg.parentId : null,
-    permissionOverwrites: overwrites,
-  });
-
   const countRes = await sqlPool.query(
     `SELECT COUNT(*)::int AS total FROM ticket_data WHERE guild_id = $1`,
     [interaction.guildId]
   );
   const ticketNumber = (countRes.rows[0]?.total || 0) + 1;
+  const formattedTicketNumber = String(ticketNumber).padStart(3, '0');
+
+  const channel = await interaction.guild.channels.create({
+    name: `${cfg.prefix}-${formattedTicketNumber}`.slice(0, 95),
+    type: ChannelType.GuildText,
+    parent: isSnowflake(cfg.parentId) ? cfg.parentId : null,
+    permissionOverwrites: overwrites,
+  });
 
   const ticketPayload = {
     ticketNumber,
@@ -203,7 +204,7 @@ export async function handleTicketCreateSelect(interaction, client) {
 
   const embed = new EmbedBuilder()
     .setColor(cfg.secret ? 0x991b1b : 0x5865f2)
-    .setTitle(`${cfg.label} — #${ticketNumber}`)
+    .setTitle(`${cfg.label} — #${formattedTicketNumber}`)
     .setDescription(`Salut <@${interaction.user.id}>, scrie aici detaliile și dovezile.`)
     .setTimestamp();
 
