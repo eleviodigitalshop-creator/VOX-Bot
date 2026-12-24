@@ -4,6 +4,7 @@ import {
   TextInputStyle,
   ActionRowBuilder,
   MessageFlags,
+  StringSelectMenuBuilder,
 } from 'discord.js';
 import { createEmbed, successEmbed } from '../utils/embeds.js';
 import {
@@ -141,25 +142,42 @@ const createTicketHandler = {
         return;
       }
 
-      const modal = new ModalBuilder()
-        .setCustomId('create_ticket_modal')
-        .setTitle('Create a Ticket');
+      const menu = new StringSelectMenuBuilder()
+        .setCustomId('ticket:create')
+        .setPlaceholder('Alege categoria tichetului...')
+        .addOptions(
+          {
+            label: 'Report Staff',
+            value: 'report_staff',
+            description: 'Doar Admin',
+          },
+          {
+            label: 'Report Member',
+            value: 'report_member',
+            description: 'Raportează un membru',
+          },
+          {
+            label: 'Partnerships',
+            value: 'partnerships',
+            description: 'Parteneriate și colaborări',
+          },
+          {
+            label: 'Întrebări',
+            value: 'questions',
+            description: 'Întrebări generale',
+          }
+        );
 
-      const reasonInput = new TextInputBuilder()
-        .setCustomId('reason')
-        .setLabel('Why are you creating this ticket?')
-        .setStyle(TextInputStyle.Paragraph)
-        .setPlaceholder('Describe your issue...')
-        .setRequired(true)
-        .setMaxLength(1000);
-
-      modal.addComponents(new ActionRowBuilder().addComponents(reasonInput));
-      await interaction.showModal(modal);
+      await interaction.reply({
+        content: 'Selectează categoria pentru tichet:',
+        components: [new ActionRowBuilder().addComponents(menu)],
+        flags: MessageFlags.Ephemeral,
+      });
     } catch (error) {
       await sendFallbackError(
         interaction,
-        'Could not open ticket creation form.',
-        'Error creating ticket modal:',
+        'Could not open ticket category menu.',
+        'Error creating ticket category menu:',
         error
       );
     }
