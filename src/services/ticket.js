@@ -24,9 +24,26 @@ import { createError, ErrorTypes } from '../utils/errorHandler.js';
 import { ensureTypedServiceError, wrapServiceBoundary } from '../utils/serviceErrorBoundary.js';
 import { PRIORITY_MAP } from '../utils/helpers.js';
 
+const TICKET_CATEGORY_META = {
+  report_staff: { prefix: 'staff-report', categoryEnv: 'TICKETS_STAFF_CATEGORY_ID' },
+  report_member: { prefix: 'member-report', categoryEnv: 'TICKETS_MEMBER_CATEGORY_ID' },
+  partnerships: { prefix: 'partnership', categoryEnv: 'TICKETS_PARTNERSHIPS_CATEGORY_ID' },
+  questions: { prefix: 'question', categoryEnv: 'TICKETS_QUESTIONS_CATEGORY_ID' },
+};
+
 const TICKET_DELETE_DELAY_MS = 3000;
 const TICKET_DELETE_DELAY_SECONDS = Math.floor(TICKET_DELETE_DELAY_MS / 1000);
 const TICKET_SERVICE = 'ticketService';
+
+function resolveTicketNumber(ticketData, fallback = null) {
+  return (
+    ticketData?.ticketNumber ??
+    ticketData?.data?.ticketNumber ??
+    fallback ??
+    ticketData?.id ??
+    null
+  );
+}
 
 function ticketUserError(message, userMessage, type = ErrorTypes.VALIDATION, context = {}) {
   throw createError(message, type, userMessage, { service: TICKET_SERVICE, ...context });
@@ -111,15 +128,20 @@ export async function createTicket(
       );
     }
 
-    let category = categoryId
-      ? guild.channels.cache.get(categoryId)
+    const categoryMeta = TICKET_CATEGORY_META[ticketCategory] || null;
+    const envCategoryId = categoryMeta?.categoryEnv ? process.env[categoryMeta.categoryEnv] : null;
+    const effectiveCategoryId = categoryId || envCategoryId || null;
+
+    let category = effectiveCategoryId
+      ? guild.channels.cache.get(effectiveCategoryId) ||
+        (await guild.channels.fetch(effectiveCategoryId).catch(() => null))
       : guild.channels.cache.find(
           (c) =>
             c.type === ChannelType.GuildCategory &&
             c.name.toLowerCase().includes('tickets')
         );
 
-    if (!category && !categoryId) {
+    if (!category && !effectiveCategoryId) {
       category = await guild.channels.create({
         name: 'Tickets',
         type: ChannelType.GuildCategory,
@@ -137,7 +159,10 @@ export async function createTicket(
         ? await incrementTicketCounter(guild.id)
         : Date.now();
 
-    let channelName = `ticket-${ticketNumber}`;
+    const baseName = categoryMeta
+      ? `${categoryMeta.prefix}-${ticketNumber}`
+      : `ticket-${ticketNumber}`;
+    let channelName = baseName;
 
     if (priority !== 'none') {
       const priorityInfo = PRIORITY_MAP[priority];
@@ -182,6 +207,7 @@ export async function createTicket(
 
     const ticketData = {
       id: channel.id,
+      ticketNumber,
       userId: member.id,
       guildId: guild.id,
       category: ticketCategory || null,
@@ -438,6 +464,8 @@ export async function closeTicket(channel, closer, reason = 'No reason provided'
 
     await channel.send({ embeds: [closeEmbed], components: [controlRow] });
 
+    const ticketNumber = resolveTicketNumber(ticketData);
+
     await logTicketEvent({
       client: channel.client,
       guildId: channel.guild.id,
@@ -445,7 +473,7 @@ export async function closeTicket(channel, closer, reason = 'No reason provided'
         type: 'close',
         category: ticketData.category || undefined,
         ticketId: channel.id,
-        ticketNumber: ticketData.id,
+        ticketNumber,
         userId: ticketData.userId,
         executorId: closer.id,
         reason,
@@ -536,6 +564,8 @@ export async function claimTicket(channel, claimer) {
       await channel.send({ embeds: [claimEmbed], components: [unclaimRow] });
     }
 
+    const ticketNumber = resolveTicketNumber(ticketData);
+
     await logTicketEvent({
       client: channel.client,
       guildId: channel.guild.id,
@@ -543,7 +573,7 @@ export async function claimTicket(channel, claimer) {
         type: 'claim',
         category: ticketData.category || undefined,
         ticketId: channel.id,
-        ticketNumber: ticketData.id,
+        ticketNumber,
         userId: ticketData.userId,
         executorId: claimer.id,
         metadata: {
@@ -724,6 +754,8 @@ export async function updateTicketPriority(channel, updater, priority = 'none') 
       });
     }
 
+    const ticketNumber = resolveTicketNumber(ticketData);
+
     await logTicketEvent({
       client: channel.client,
       guildId: channel.guild.id,
@@ -731,7 +763,7 @@ export async function updateTicketPriority(channel, updater, priority = 'none') 
         type: 'priority',
         category: ticketData.category || undefined,
         ticketId: channel.id,
-        ticketNumber: ticketData.id,
+        ticketNumber,
         userId: ticketData.userId,
         executorId: updater?.id,
         priority: normalizedPriority,
@@ -851,6 +883,8 @@ export async function deleteTicket(channel, deleter) {
       channel
     );
 
+    const ticketNumber = resolveTicketNumber(ticketData);
+
     const deleteEmbed = createEmbed({
       title: 'Ticket Deleted',
       description: `🗑️ This ticket will be permanently deleted in ${TICKET_DELETE_DELAY_SECONDS} seconds.`,
@@ -867,7 +901,7 @@ export async function deleteTicket(channel, deleter) {
         type: 'delete',
         category: ticketData.category || undefined,
         ticketId: channel.id,
-        ticketNumber: ticketData.id,
+        ticketNumber,
         userId: ticketData.userId,
         executorId: deleter.id,
         metadata: {
@@ -881,6 +915,7 @@ export async function deleteTicket(channel, deleter) {
         logger.debug('Starting ticket deletion process', {
           channelId: channel.id,
           ticketId: ticketData.id,
+          ticketNumber,
         });
 
         let attachment = null;
@@ -889,18 +924,18 @@ export async function deleteTicket(channel, deleter) {
           if (attachment) {
             logger.info('Transcript generated successfully, attempting to send', {
               channelId: channel.id,
-              ticketNumber: ticketData.id,
+              ticketNumber,
             });
           } else {
             logger.warn('Transcript generation returned null', {
               channelId: channel.id,
-              ticketNumber: ticketData.id,
+              ticketNumber,
             });
           }
         } catch (transcriptError) {
           logger.error('Error during transcript generation', {
             channelId: channel.id,
-            ticketNumber: ticketData.id,
+            ticketNumber,
             error: transcriptError.message,
           });
         }
@@ -927,7 +962,7 @@ export async function deleteTicket(channel, deleter) {
                   : 'No transcript channel configured, skipping transcript send',
                 {
                   channelId: channel.id,
-                  ticketNumber: ticketData.id,
+                  ticketNumber,
                   category: ticketCategory,
                 }
               );
@@ -949,11 +984,12 @@ export async function deleteTicket(channel, deleter) {
                   category: ticketCategory,
                 });
               } else {
+                const displayNumber = resolveTicketNumber(ticketData, channel.id);
                 const transcriptEmbed = buildStandardLogEmbed({
                   color: isStaffReport ? 0x991b1b : 0x3498db,
                   title: isStaffReport ? 'Staff Report Transcript' : 'Ticket Transcript',
                   description: [
-                    formatLogLine('Ticket', `#${ticketData.id}`),
+                    formatLogLine('Ticket', `#${displayNumber}`),
                     formatLogLine('Channel', `#${channel.name}`),
                     ...(ticketCategory ? [formatLogLine('Category', ticketCategory)] : []),
                     formatLogLine('Generated', `<t:${Math.floor(Date.now() / 1000)}:F>`),
@@ -971,7 +1007,7 @@ export async function deleteTicket(channel, deleter) {
 
                 logger.info('✅ Transcript sent successfully', {
                   channelId: channel.id,
-                  ticketNumber: ticketData.id,
+                  ticketNumber,
                   transcriptChannelId: transcriptChannel.id,
                   category: ticketCategory,
                 });
@@ -980,38 +1016,20 @@ export async function deleteTicket(channel, deleter) {
           } catch (sendError) {
             logger.error('Failed to send transcript to channel:', {
               channelId: channel.id,
-              ticketNumber: ticketData.id,
+              ticketNumber,
               error: sendError.message,
             });
           }
         }
 
-        try {
-          await deleteTicketData(channel.guild.id, channel.id).catch(() => {});
-          await channel.delete('Ticket deleted permanently');
-          logger.info('✅ Channel deleted', {
-            channelId: channel.id,
-            channelName: channel.name,
-            ticketNumber: ticketData.id,
-          });
-        } catch (deleteError) {
-          logger.error('❌ Failed to delete ticket channel:', {
-            channelId: channel.id,
-            channelName: channel.name,
-            ticketNumber: ticketData.id,
-            errorMessage: deleteError.message,
-            errorCode: deleteError.code,
-            errorName: deleteError.name,
-          });
-        }
-      } catch (error) {
-        logger.error('❌ Unexpected error during ticket deletion:', {
+        await deleteTicketData(channel.guild.id, channel.id);
+        await channel.delete('Ticket deleted').catch((deleteError) => {
+          logger.warn(`Failed to delete ticket channel ${channel.id}: ${deleteError.message}`);
+        });
+      } catch (timeoutError) {
+        logger.error('Error during delayed ticket deletion:', {
           channelId: channel.id,
-          channelName: channel?.name,
-          ticketNumber: ticketData?.id,
-          errorMessage: error.message,
-          errorName: error.name,
-          errorStack: error.stack,
+          error: timeoutError.message,
         });
       }
     }, TICKET_DELETE_DELAY_MS);
@@ -1023,110 +1041,6 @@ export async function deleteTicket(channel, deleter) {
       'deleteTicket',
       'Failed to delete ticket. Please try again in a moment.',
       { guildId: channel?.guild?.id, channelId: channel?.id, deleterId: deleter?.id }
-    );
-  }
-}
-
-export async function unclaimTicket(channel, unclaimer) {
-  try {
-    const ticketData = requireTicket(
-      await getTicketData(channel.guild.id, channel.id),
-      channel
-    );
-
-    if (!ticketData.claimedBy) {
-      ticketUserError(
-        'Ticket not claimed',
-        'This ticket is not currently claimed.',
-        ErrorTypes.VALIDATION,
-        { channelId: channel.id, operation: 'unclaimTicket' }
-      );
-    }
-
-    if (
-      ticketData.claimedBy !== unclaimer.id &&
-      !unclaimer.permissions.has(PermissionFlagsBits.ManageChannels)
-    ) {
-      ticketUserError(
-        'Cannot unclaim ticket',
-        'You can only unclaim your own tickets or need Manage Channels permission.',
-        ErrorTypes.PERMISSION,
-        { channelId: channel.id, operation: 'unclaimTicket' }
-      );
-    }
-
-    const previousClaimer = ticketData.claimedBy;
-    ticketData.claimedBy = null;
-    ticketData.claimedAt = null;
-
-    await saveTicketData(channel.guild.id, channel.id, ticketData);
-
-    const messages = await channel.messages.fetch();
-    const ticketMessage = messages.find(
-      (m) => m.embeds.length > 0 && m.embeds[0].title?.startsWith('Ticket #')
-    );
-
-    if (ticketMessage) {
-      const embed = ticketMessage.embeds[0];
-      const claimedField = embed.fields?.find((f) => f.name === 'Claimed By');
-
-      if (claimedField) {
-        claimedField.value = 'Not claimed';
-      }
-
-      const row = buildTicketControlRow();
-
-      await ticketMessage.edit({
-        embeds: [embed],
-        components: [row],
-      });
-    }
-
-    const claimMessage = messages.find(
-      (m) =>
-        m.embeds.length > 0 &&
-        (m.embeds[0].title === 'Ticket Claimed' || m.embeds[0].title === 'Ticket Unclaimed')
-    );
-
-    const unclaimEmbed = createEmbed({
-      title: 'Ticket Unclaimed',
-      description: `🔓 ${unclaimer} has unclaimed this ticket!`,
-      color: '#f39c12',
-    });
-
-    if (claimMessage) {
-      await claimMessage.edit({
-        embeds: [unclaimEmbed],
-        components: [],
-      });
-    } else {
-      await channel.send({ embeds: [unclaimEmbed] });
-    }
-
-    await logTicketEvent({
-      client: channel.client,
-      guildId: channel.guild.id,
-      event: {
-        type: 'unclaim',
-        category: ticketData.category || undefined,
-        ticketId: channel.id,
-        ticketNumber: ticketData.id,
-        userId: ticketData.userId,
-        executorId: unclaimer.id,
-        metadata: {
-          previousClaimer,
-          unclaimedAt: new Date().toISOString(),
-        },
-      },
-    });
-
-    return ticketData;
-  } catch (error) {
-    rethrowTicketError(
-      error,
-      'unclaimTicket',
-      'Failed to unclaim ticket. Please try again in a moment.',
-      { guildId: channel?.guild?.id, channelId: channel?.id, unclaimerId: unclaimer?.id }
     );
   }
 }
