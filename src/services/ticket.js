@@ -593,6 +593,90 @@ export async function claimTicket(channel, claimer) {
   }
 }
 
+export async function unclaimTicket(channel, unclaimer) {
+  try {
+    const ticketData = requireTicket(
+      await getTicketData(channel.guild.id, channel.id),
+      channel
+    );
+
+    if (!ticketData.claimedBy) {
+      ticketUserError(
+        'Ticket not claimed',
+        'This ticket is not currently claimed.',
+        ErrorTypes.VALIDATION,
+        { channelId: channel.id, operation: 'unclaimTicket' }
+      );
+    }
+
+    ticketData.claimedBy = null;
+    ticketData.claimedAt = null;
+
+    await saveTicketData(channel.guild.id, channel.id, ticketData);
+
+    const messages = await channel.messages.fetch();
+    const ticketMessage = messages.find(
+      (m) => m.embeds.length > 0 && m.embeds[0].title?.startsWith('Ticket #')
+    );
+
+    if (ticketMessage) {
+      const embed = ticketMessage.embeds[0];
+      const claimedField = embed.fields?.find((f) => f.name === 'Claimed By');
+      if (claimedField) {
+        claimedField.value = 'Not claimed';
+      }
+
+      const row = buildTicketControlRow({ claimedBy: null });
+      await ticketMessage.edit({
+        embeds: [embed],
+        components: [row],
+      });
+    }
+
+    const unclaimEmbed = createEmbed({
+      title: 'Ticket Unclaimed',
+      description: `🔓 ${unclaimer} has unclaimed this ticket.`,
+      color: '#f39c12',
+    });
+
+    const claimStatusMessage = messages.find(
+      (m) =>
+        m.embeds.length > 0 &&
+        (m.embeds[0].title === 'Ticket Claimed' || m.embeds[0].title === 'Ticket Unclaimed')
+    );
+
+    if (claimStatusMessage) {
+      await claimStatusMessage.edit({ embeds: [unclaimEmbed], components: [] });
+    } else {
+      await channel.send({ embeds: [unclaimEmbed] });
+    }
+
+    const ticketNumber = resolveTicketNumber(ticketData);
+
+    await logTicketEvent({
+      client: channel.client,
+      guildId: channel.guild.id,
+      event: {
+        type: 'unclaim',
+        category: ticketData.category || undefined,
+        ticketId: channel.id,
+        ticketNumber,
+        userId: ticketData.userId,
+        executorId: unclaimer.id,
+      },
+    });
+
+    return ticketData;
+  } catch (error) {
+    rethrowTicketError(
+      error,
+      'unclaimTicket',
+      'Failed to unclaim ticket. Please try again in a moment.',
+      { guildId: channel?.guild?.id, channelId: channel?.id, unclaimerId: unclaimer?.id }
+    );
+  }
+}
+
 export async function reopenTicket(channel, reopener) {
   try {
     const ticketData = requireTicket(
