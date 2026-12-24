@@ -680,6 +680,78 @@ export async function reopenTicket(channel, reopener) {
   }
 }
 
+export async function updateTicketPriority(channel, updater, priority = 'none') {
+  try {
+    const ticketData = requireTicket(
+      await getTicketData(channel.guild.id, channel.id),
+      channel
+    );
+
+    const normalizedPriority = PRIORITY_MAP[priority] ? priority : 'none';
+    const priorityInfo = PRIORITY_MAP[normalizedPriority] || PRIORITY_MAP.none;
+
+    ticketData.priority = normalizedPriority;
+    ticketData.priorityUpdatedBy = updater?.id || null;
+    ticketData.priorityUpdatedAt = new Date().toISOString();
+
+    await saveTicketData(channel.guild.id, channel.id, ticketData);
+
+    const messages = await channel.messages.fetch();
+    const ticketMessage = messages.find(
+      (m) => m.embeds.length > 0 && m.embeds[0].title?.startsWith('Ticket #')
+    );
+
+    if (ticketMessage) {
+      const embed = ticketMessage.embeds[0];
+      const updatedDescription = embed.description
+        ? embed.description.replace(
+            /\*\*Priority:\*\*.*/m,
+            `**Priority:** ${priorityInfo.emoji} ${priorityInfo.label}`
+          )
+        : `**Priority:** ${priorityInfo.emoji} ${priorityInfo.label}`;
+
+      const updatedEmbed = createEmbed({
+        title: embed.title || 'Ticket',
+        description: updatedDescription,
+        color: priorityInfo.color,
+        fields: embed.fields || [],
+        footer: embed.footer,
+      });
+
+      await ticketMessage.edit({
+        embeds: [updatedEmbed],
+        components: ticketMessage.components,
+      });
+    }
+
+    await logTicketEvent({
+      client: channel.client,
+      guildId: channel.guild.id,
+      event: {
+        type: 'priority',
+        category: ticketData.category || undefined,
+        ticketId: channel.id,
+        ticketNumber: ticketData.id,
+        userId: ticketData.userId,
+        executorId: updater?.id,
+        priority: normalizedPriority,
+        metadata: {
+          updatedAt: ticketData.priorityUpdatedAt,
+        },
+      },
+    });
+
+    return ticketData;
+  } catch (error) {
+    rethrowTicketError(
+      error,
+      'updateTicketPriority',
+      'Failed to update ticket priority. Please try again in a moment.',
+      { guildId: channel?.guild?.id, channelId: channel?.id, updaterId: updater?.id }
+    );
+  }
+}
+
 function escapeHtml(text) {
   if (!text) return '';
   return String(text)
