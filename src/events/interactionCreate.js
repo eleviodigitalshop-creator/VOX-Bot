@@ -20,7 +20,7 @@ import {
   deleteTicketHandler,
   pinTicketHandler,
   priorityTicketHandler,
-} from '../handlers/loaders/ticketButtons.js';
+} from '../handlers/ticketButtons.js';
 
 const TICKET_META = {
   report_staff: {
@@ -195,7 +195,9 @@ export default {
           await handleTicketCreateSelect(interaction, client);
           return;
         }
-        const menuHandler = client.selectMenus?.get(interaction.customId) || client.menus?.get(interaction.customId);
+        const menuHandler =
+          client.selectMenus?.get(interaction.customId) ||
+          client.menus?.get(interaction.customId);
         if (menuHandler?.execute) {
           await menuHandler.execute(interaction, client);
           return;
