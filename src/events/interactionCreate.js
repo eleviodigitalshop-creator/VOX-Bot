@@ -4,10 +4,23 @@ import {
   ButtonStyle,
   ChannelType,
   EmbedBuilder,
+  Events,
+  MessageFlags,
   PermissionFlagsBits,
 } from 'discord.js';
 import { logTicketEvent } from '../utils/ticket/ticketLogging.js';
 import { logger } from '../utils/logger.js';
+import {
+  createTicketModalHandler,
+  closeTicketHandler,
+  closeTicketModalHandler,
+  claimTicketHandler,
+  unclaimTicketHandler,
+  reopenTicketHandler,
+  deleteTicketHandler,
+  pinTicketHandler,
+  priorityTicketHandler,
+} from '../handlers/loaders/ticketButtons.js';
 
 const TICKET_META = {
   report_staff: {
@@ -74,7 +87,7 @@ export async function handleTicketCreateSelect(interaction, client) {
     });
     await interaction.reply({
       content: 'Baza de date nu este disponibilă momentan. Încearcă din nou.',
-      ephemeral: true,
+      flags: MessageFlags.Ephemeral,
     });
     return true;
   }
@@ -89,7 +102,7 @@ export async function handleTicketCreateSelect(interaction, client) {
   if (existing.rowCount > 0) {
     await interaction.reply({
       content: `Ai deja un tichet deschis aici: <#${existing.rows[0].channel_id}>`,
-      ephemeral: true,
+      flags: MessageFlags.Ephemeral,
     });
     return true;
   }
@@ -165,8 +178,107 @@ export async function handleTicketCreateSelect(interaction, client) {
 
   await interaction.reply({
     content: `Tichetul **${cfg.label}** a fost creat: ${channel}`,
-    ephemeral: true,
+    flags: MessageFlags.Ephemeral,
   });
 
   return true;
 }
+
+export default {
+  name: Events.InteractionCreate,
+  once: false,
+
+  async execute(interaction, client) {
+    try {
+      if (interaction.isStringSelectMenu()) {
+        if (interaction.customId === 'ticket:create') {
+          await handleTicketCreateSelect(interaction, client);
+          return;
+        }
+        const menuHandler = client.selectMenus?.get(interaction.customId) || client.menus?.get(interaction.customId);
+        if (menuHandler?.execute) {
+          await menuHandler.execute(interaction, client);
+          return;
+        }
+      }
+
+      if (interaction.isButton()) {
+        const id = interaction.customId;
+        if (id === 'ticket:claim' || id === 'ticket_claim') {
+          await claimTicketHandler.execute(interaction, client);
+          return;
+        }
+        if (id === 'ticket:close' || id === 'ticket_close') {
+          await closeTicketHandler.execute(interaction, client);
+          return;
+        }
+        if (id === 'ticket_unclaim') {
+          await unclaimTicketHandler.execute(interaction, client);
+          return;
+        }
+        if (id === 'ticket_reopen') {
+          await reopenTicketHandler.execute(interaction, client);
+          return;
+        }
+        if (id === 'ticket_delete') {
+          await deleteTicketHandler.execute(interaction, client);
+          return;
+        }
+        if (id === 'ticket_pin') {
+          await pinTicketHandler.execute(interaction, client);
+          return;
+        }
+        if (id.startsWith('ticket_priority:')) {
+          const priority = id.split(':')[1];
+          await priorityTicketHandler.execute(interaction, client, [priority]);
+          return;
+        }
+
+        const btnHandler = client.buttons?.get(id);
+        if (btnHandler?.execute) {
+          await btnHandler.execute(interaction, client);
+          return;
+        }
+      }
+
+      if (interaction.isModalSubmit()) {
+        const id = interaction.customId;
+        if (id === 'create_ticket_modal') {
+          await createTicketModalHandler.execute(interaction, client);
+          return;
+        }
+        if (id === 'ticket_close_modal') {
+          await closeTicketModalHandler.execute(interaction, client);
+          return;
+        }
+
+        const modalHandler = client.modals?.get(id);
+        if (modalHandler?.execute) {
+          await modalHandler.execute(interaction, client);
+          return;
+        }
+      }
+
+      if (interaction.isChatInputCommand()) {
+        const command = client.commands?.get(interaction.commandName);
+        if (command?.execute) {
+          await command.execute(interaction, client);
+          return;
+        }
+      }
+    } catch (error) {
+      logger.error('Error in interactionCreate:', error);
+      try {
+        const payload = {
+          content: 'A apărut o eroare la procesarea interacțiunii.',
+          flags: MessageFlags.Ephemeral,
+        };
+        if (interaction.deferred || interaction.replied) {
+          await interaction.followUp(payload);
+        } else {
+          await interaction.reply(payload);
+        }
+      } catch (_) {}
+    }
+  },
+};
