@@ -1,382 +1,172 @@
-import { Events, MessageFlags } from 'discord.js';
-import { logger } from '../utils/logger.js';
-import { getGuildConfig } from '../services/config/guildConfig.js';
 import {
-  getBotMessage,
-  isBotOwner,
-  isCommandCategoryEnabled,
-  isMaintenanceMode,
-} from '../config/bot.js';
-import botConfig from '../config/bot.js';
-import { handleApplicationModal } from '../commands/Community/apply.js';
-import { handleInteractionError, createError, ErrorTypes, ErrorCodes } from '../utils/errorHandler.js';
-import { InteractionHelper } from '../utils/interactionHelper.js';
-import { createInteractionTraceContext, runWithTraceContext } from '../utils/logger.js';
-import { validateChatInputPayloadOrThrow } from '../utils/commandInputValidation.js';
-import { enforceAbuseProtection, formatCooldownDuration } from '../utils/abuseProtection.js';
-import { isCommandEnabled } from '../services/commandAccessService.js';
-import { resolveSlashAccessKey } from '../utils/messageAdapter.js';
-import { isCollectorManagedComponent } from '../utils/collectorComponents.js';
-import { ResponseCoordinator } from '../utils/responseCoordinator.js';
-import { enforceDefaultCommandPermissions } from '../utils/permissionGuard.js';
-import { handleTicketCreateSelect } from './ticketCreateHandler.js';
+  ActionRowBuilder,
+  ButtonBuilder,
+  ButtonStyle,
+  ChannelType,
+  EmbedBuilder,
+  PermissionFlagsBits,
+} from 'discord.js';
+import { logTicketEvent } from '../utils/ticket/ticketLogging.js';
+import { logger } from '../utils/logger.js';
 
-const COMMAND_ERROR_SUBTYPES = {
-  warn: 'warn_failed',
-  kick: 'kick_failed',
-  ban: 'ban_failed',
-  unban: 'unban_failed',
-  timeout: 'timeout_failed',
-  untimeout: 'untimeout_failed',
-  warnings: 'warnings_view_failed',
-  ticket: 'ticket_failed',
-  serverstats: 'serverstats_failed',
-  gcreate: 'giveaway_failed',
-  gend: 'giveaway_failed',
-  gdelete: 'giveaway_failed',
-  greroll: 'giveaway_failed',
+const TICKET_META = {
+  report_staff: {
+    label: 'Report Staff',
+    prefix: 'staff-report',
+    parentId: process.env.TICKETS_STAFF_REPORT_CAT || null,
+    staffRoleIds: [process.env.ROLE_ADMIN].filter(Boolean),
+    secret: true,
+  },
+  report_member: {
+    label: 'Report Member',
+    prefix: 'member-report',
+    parentId: process.env.TICKETS_MOD_CAT || null,
+    staffRoleIds: [
+      process.env.ROLE_MOD,
+      process.env.ROLE_OPERATOR,
+      process.env.ROLE_MANAGER,
+      process.env.ROLE_ADMIN,
+    ].filter(Boolean),
+    secret: false,
+  },
+  partnerships: {
+    label: 'Partnerships',
+    prefix: 'partner',
+    parentId: process.env.TICKETS_PARTNER_CAT || null,
+    staffRoleIds: [process.env.ROLE_MANAGER, process.env.ROLE_ADMIN].filter(Boolean),
+    secret: false,
+  },
+  questions: {
+    label: 'Întrebări',
+    prefix: 'intrebari',
+    parentId: process.env.TICKETS_QUESTIONS_CAT || null,
+    staffRoleIds: [
+      process.env.ROLE_HELPER,
+      process.env.ROLE_MOD,
+      process.env.ROLE_OPERATOR,
+      process.env.ROLE_MANAGER,
+    ].filter(Boolean),
+    secret: false,
+  },
 };
 
-function withTraceContext(context = {}, traceContext = {}) {
-  return {
-    traceId: traceContext.traceId,
-    guildId: context.guildId || traceContext.guildId,
-    userId: context.userId || traceContext.userId,
-    command: context.commandName || traceContext.command,
-    ...context
-  };
+function isSnowflake(id) {
+  return typeof id === 'string' && /^\d{17,20}$/.test(id);
 }
 
-export default {
-  name: Events.InteractionCreate,
-  async execute(interaction, client) {
-    const interactionTraceContext = createInteractionTraceContext(interaction);
-    interaction.traceContext = interactionTraceContext;
-    interaction.traceId = interactionTraceContext.traceId;
+export async function handleTicketCreateSelect(interaction, client) {
+  if (!interaction.isStringSelectMenu() || interaction.customId !== 'ticket:create') {
+    return false;
+  }
 
-    return runWithTraceContext(interactionTraceContext, async () => {
-      try {
-        InteractionHelper.patchInteractionResponses(interaction);
-        ResponseCoordinator.attach(interaction);
+  const category = interaction.values?.[0];
+  const cfg = TICKET_META[category];
+  if (!cfg) {
+    return false;
+  }
 
-        if (interaction.isChatInputCommand()) {
-          try {
-            logger.info(`Command executed: /${interaction.commandName} by ${interaction.user.tag}`, {
-              event: 'interaction.command.received',
-              traceId: interactionTraceContext.traceId,
-              guildId: interaction.guildId,
-              userId: interaction.user?.id,
-              command: interaction.commandName
-            });
+  const db = client?.db;
+  if (!db || typeof db.query !== 'function') {
+    logger.error('ticketCreateHandler: client.db.query is not available', {
+      guildId: interaction.guildId,
+      userId: interaction.user.id,
+      category,
+    });
+    await interaction.reply({
+      content: 'Baza de date nu este disponibilă momentan. Încearcă din nou.',
+      ephemeral: true,
+    });
+    return true;
+  }
 
-            validateChatInputPayloadOrThrow(interaction, withTraceContext({
-              type: 'command_input_validation',
-              commandName: interaction.commandName
-            }, interactionTraceContext));
+  const existing = await db.query(
+    `SELECT channel_id FROM tickets
+     WHERE guild_id = $1 AND author_id = $2 AND category = $3 AND status = 'open'
+     LIMIT 1`,
+    [interaction.guildId, interaction.user.id, category]
+  );
 
-            const command = client.commands.get(interaction.commandName);
+  if (existing.rowCount > 0) {
+    await interaction.reply({
+      content: `Ai deja un tichet deschis aici: <#${existing.rows[0].channel_id}>`,
+      ephemeral: true,
+    });
+    return true;
+  }
 
-            if (!command) {
-              throw createError(
-                `No command matching ${interaction.commandName} was found.`,
-                ErrorTypes.CONFIGURATION,
-                'Sorry, that command does not exist.',
-                withTraceContext({ commandName: interaction.commandName }, interactionTraceContext)
-              );
-            }
+  const overwrites = [
+    {
+      id: interaction.guild.roles.everyone.id,
+      deny: [PermissionFlagsBits.ViewChannel],
+    },
+    {
+      id: interaction.user.id,
+      allow: [
+        PermissionFlagsBits.ViewChannel,
+        PermissionFlagsBits.SendMessages,
+        PermissionFlagsBits.ReadMessageHistory,
+        PermissionFlagsBits.AttachFiles,
+      ],
+    },
+  ];
 
-            if (isMaintenanceMode() && !isBotOwner(interaction.user.id)) {
-              throw createError(
-                'Bot is in maintenance mode',
-                ErrorTypes.CONFIGURATION,
-                getBotMessage('maintenanceMode'),
-                withTraceContext({ commandName: interaction.commandName }, interactionTraceContext)
-              );
-            }
+  for (const roleId of cfg.staffRoleIds) {
+    if (!isSnowflake(roleId)) continue;
+    overwrites.push({
+      id: roleId,
+      allow: [
+        PermissionFlagsBits.ViewChannel,
+        PermissionFlagsBits.SendMessages,
+        PermissionFlagsBits.ReadMessageHistory,
+      ],
+    });
+  }
 
-            if (!isCommandCategoryEnabled(command.category)) {
-              throw createError(
-                `Feature disabled for category ${command.category}`,
-                ErrorTypes.CONFIGURATION,
-                getBotMessage('commandDisabled'),
-                withTraceContext({ commandName: interaction.commandName, category: command.category }, interactionTraceContext)
-              );
-            }
+  const channel = await interaction.guild.channels.create({
+    name: `${cfg.prefix}-${interaction.user.id}`.slice(0, 95),
+    type: ChannelType.GuildText,
+    parent: isSnowflake(cfg.parentId) ? cfg.parentId : null,
+    permissionOverwrites: overwrites,
+  });
 
-            const defaultCooldownSec = Number(botConfig.commands?.defaultCooldown) || 0;
-            if (defaultCooldownSec > 0 && !isBotOwner(interaction.user.id)) {
-              const cooldownKey = `${interaction.user.id}:${interaction.commandName}`;
-              const expiresAt = client.cooldowns.get(cooldownKey);
+  const insertRes = await db.query(
+    `INSERT INTO tickets (guild_id, channel_id, author_id, category, status)
+     VALUES ($1, $2, $3, $4, 'open')
+     RETURNING id, channel_id, category, status`,
+    [interaction.guildId, channel.id, interaction.user.id, category]
+  );
 
-              if (expiresAt && Date.now() < expiresAt) {
-                const remainingSec = Math.ceil((expiresAt - Date.now()) / 1000);
-                throw createError(
-                  `Default command cooldown active for ${interaction.commandName}`,
-                  ErrorTypes.RATE_LIMIT,
-                  getBotMessage('cooldownActive', { time: `${remainingSec}s` }),
-                  withTraceContext({ commandName: interaction.commandName, remainingSec }, interactionTraceContext)
-                );
-              }
+  const ticket = insertRes.rows[0];
 
-              client.cooldowns.set(cooldownKey, Date.now() + defaultCooldownSec * 1000);
-            }
+  const row = new ActionRowBuilder().addComponents(
+    new ButtonBuilder().setCustomId('ticket:claim').setLabel('Claim').setStyle(ButtonStyle.Secondary),
+    new ButtonBuilder().setCustomId('ticket:close').setLabel('Close').setStyle(ButtonStyle.Danger)
+  );
 
-            const abuseProtection = await enforceAbuseProtection(interaction, command, interaction.commandName);
-            if (!abuseProtection.allowed) {
-              const formattedCooldown = formatCooldownDuration(abuseProtection.remainingMs);
-              throw createError(
-                `Risky command cooldown active for ${interaction.commandName}`,
-                ErrorTypes.RATE_LIMIT,
-                `This command is on cooldown. Please wait ${formattedCooldown} before trying again.`,
-                withTraceContext({
-                  commandName: interaction.commandName,
-                  subtype: 'command_cooldown',
-                  expected: true,
-                  cooldownMs: abuseProtection.remainingMs,
-                  cooldownWindowMs: abuseProtection.policy?.windowMs,
-                  cooldownMaxAttempts: abuseProtection.policy?.maxAttempts
-                }, interactionTraceContext)
-              );
-            }
+  const embed = new EmbedBuilder()
+    .setColor(cfg.secret ? 0x991b1b : 0x5865f2)
+    .setTitle(`${cfg.label} — #${ticket.id}`)
+    .setDescription(`Salut <@${interaction.user.id}>, scrie aici detaliile și dovezile.`)
+    .setTimestamp();
 
-            let guildConfig = null;
-            if (interaction.guild) {
-              guildConfig = await getGuildConfig(client, interaction.guild.id, interactionTraceContext);
-              const accessKey = resolveSlashAccessKey(interaction);
-              if (!(await isCommandEnabled(client, interaction.guild.id, accessKey, command.category))) {
-                throw createError(
-                  `Command ${accessKey} is disabled in this guild`,
-                  ErrorTypes.CONFIGURATION,
-                  'This command has been disabled for this server.',
-                  withTraceContext({ commandName: accessKey, guildId: interaction.guild.id }, interactionTraceContext)
-                );
-              }
-            }
+  await channel.send({ embeds: [embed], components: [row] });
 
-            const permissionAllowed = await enforceDefaultCommandPermissions(interaction, command, {
-              source: 'interactionCreate',
-              guildConfig,
-            });
-            if (!permissionAllowed) {
-              return;
-            }
+  await logTicketEvent({
+    client,
+    guildId: interaction.guildId,
+    event: {
+      type: 'open',
+      category,
+      ticketId: channel.id,
+      ticketNumber: ticket.id,
+      userId: interaction.user.id,
+    },
+  });
 
-            await command.execute(interaction, guildConfig, client);
-          } catch (error) {
-            await handleInteractionError(interaction, error, withTraceContext({
-              type: 'command',
-              commandName: interaction.commandName,
-              subtype: COMMAND_ERROR_SUBTYPES[interaction.commandName] || error?.context?.subtype,
-            }, interactionTraceContext));
-          }
-        } else if (interaction.isAutocomplete()) {
-          const autocompleteCommand = client.commands.get(interaction.commandName);
-          if (autocompleteCommand?.autocomplete) {
-            try {
-              await autocompleteCommand.autocomplete(interaction, client);
-            } catch (error) {
-              logger.error('Error handling command autocomplete:', {
-                error: error.message,
-                guildId: interaction.guildId,
-                commandName: interaction.commandName,
-              });
-              await interaction.respond([]).catch(() => {});
-            }
-            return;
-          }
+  await interaction.reply({
+    content: `Tichetul **${cfg.label}** a fost creat: ${channel}`,
+    ephemeral: true,
+  });
 
-          const focusedOption = interaction.options.getFocused(true);
-
-          if (interaction.commandName === 'apply' && focusedOption.name === 'application') {
-            try {
-              const { getApplicationRoles } = await import('../utils/database.js');
-              const roles = await getApplicationRoles(client, interaction.guildId);
-              const roleName = interaction.options.getString('application', false);
-
-              const filtered = roles.filter(role =>
-                role.enabled !== false &&
-                role.name.toLowerCase().startsWith(roleName?.toLowerCase() || '')
-              );
-
-              await interaction.respond(
-                filtered.slice(0, 25).map(role => ({
-                  name: `${role.name}${role.enabled === false ? ' (disabled)' : ''}`,
-                  value: role.name
-                }))
-              );
-            } catch (error) {
-              logger.error('Error handling autocomplete:', {
-                error: error.message,
-                guildId: interaction.guildId,
-                commandName: interaction.commandName
-              });
-              await interaction.respond([]);
-            }
-          } else if (interaction.commandName === 'app-admin' && focusedOption.name === 'application') {
-            try {
-              const { getApplicationRoles } = await import('../utils/database.js');
-              const roles = await getApplicationRoles(client, interaction.guildId);
-              const appName = interaction.options.getString('application', false);
-
-              const filtered = roles.filter(role =>
-                role.name.toLowerCase().startsWith(appName?.toLowerCase() || '')
-              );
-
-              await interaction.respond(
-                filtered.slice(0, 25).map(role => ({
-                  name: `${role.name}${role.enabled === false ? ' (disabled)' : ''}`,
-                  value: role.name
-                }))
-              );
-            } catch (error) {
-              logger.error('Error handling app-admin autocomplete:', {
-                error: error.message,
-                guildId: interaction.guildId,
-                commandName: interaction.commandName
-              });
-              await interaction.respond([]);
-            }
-          } else if (interaction.commandName === 'reactroles' && focusedOption.name === 'panel') {
-            try {
-              const { getAllReactionRoleMessages, deleteReactionRoleMessage } = await import('../services/reactionRoleService.js');
-              const guildId = interaction.guildId;
-              const guild = interaction.guild;
-
-              let panels = await getAllReactionRoleMessages(client, guildId);
-
-              if (!panels || panels.length === 0) {
-                await interaction.respond([]);
-                return;
-              }
-
-              const validPanels = [];
-              for (const panel of panels) {
-                if (!panel.messageId || !panel.channelId) {
-                  continue;
-                }
-
-                const channel = guild.channels.cache.get(panel.channelId);
-                if (!channel) {
-                  await deleteReactionRoleMessage(client, guildId, panel.messageId).catch(() => {});
-                  continue;
-                }
-
-                const msg = await channel.messages.fetch(panel.messageId).catch(() => null);
-                if (!msg) {
-                  await deleteReactionRoleMessage(client, guildId, panel.messageId).catch(() => {});
-                  continue;
-                }
-                validPanels.push(panel);
-              }
-
-              if (validPanels.length === 0) {
-                await interaction.respond([]);
-                return;
-              }
-
-              const choices = await Promise.all(
-                validPanels.slice(0, 25).map(async panel => {
-                  try {
-                    const channel = guild.channels.cache.get(panel.channelId);
-                    if (!channel) return null;
-
-                    const msg = await channel.messages.fetch(panel.messageId).catch(() => null);
-                    if (!msg) return null;
-
-                    const title = msg?.embeds?.[0]?.title ?? 'Untitled Panel';
-                    const channelName = channel?.name ?? 'unknown';
-
-                    return {
-                      name: `${title} (${channelName})`.substring(0, 100),
-                      value: panel.messageId
-                    };
-                  } catch (e) {
-                    return null;
-                  }
-                })
-              );
-
-              const validChoices = choices.filter(c => c !== null);
-              await interaction.respond(validChoices);
-            } catch (error) {
-              logger.error('Error handling reactroles autocomplete:', {
-                error: error.message,
-                guildId: interaction.guildId,
-                commandName: interaction.commandName
-              });
-              await interaction.respond([]);
-            }
-          }
-        } else if (interaction.isButton()) {
-          if (interaction.customId.startsWith('shared_todo_')) {
-            const parts = interaction.customId.split('_');
-            const buttonType = parts.slice(0, 3).join('_');
-            const listId = parts[3];
-            const button = client.buttons.get(buttonType);
-
-            if (button) {
-              try {
-                await button.execute(interaction, client, [listId]);
-              } catch (error) {
-                await handleInteractionError(interaction, error, withTraceContext({
-                  type: 'button',
-                  customId: interaction.customId,
-                  handler: 'todo'
-                }, interactionTraceContext));
-              }
-            } else {
-              throw createError(
-                `No button handler found for ${buttonType}`,
-                ErrorTypes.CONFIGURATION,
-                'This button is not available.',
-                withTraceContext({ buttonType }, interactionTraceContext)
-              );
-            }
-            return;
-          }
-
-          const [customId, ...args] = interaction.customId.split(':');
-          const button = client.buttons.get(customId);
-
-          if (!button) {
-            if (!interaction.customId.includes(':') || isCollectorManagedComponent(customId)) {
-              return;
-            }
-
-            throw createError(
-              `No button handler found for ${customId}`,
-              ErrorTypes.CONFIGURATION,
-              'This button is not available.',
-              withTraceContext({ customId }, interactionTraceContext)
-            );
-          }
-
-          try {
-            await button.execute(interaction, client, args);
-          } catch (error) {
-            await handleInteractionError(interaction, error, withTraceContext({
-              type: 'button',
-              customId: interaction.customId,
-              handler: 'general'
-            }, interactionTraceContext));
-          }
-        } else if (interaction.isStringSelectMenu()) {
-          if (interaction.customId === 'ticket:create') {
-            try {
-              await handleTicketCreateSelect(interaction, client);
-            } catch (error) {
-              await handleInteractionError(interaction, error, withTraceContext({
-                type: 'select_menu',
-                customId: interaction.customId,
-                handler: 'ticket_create'
-              }, interactionTraceContext));
-            }
-            return;
-          }
-
-          const [customId, ...args] = interaction.customId.split(':');
-          const selectMenu = client.selectMenus.get(customId);
-
-          if (!selectMenu) {
-            if (!interaction.customId.includes(':') || isCollectorManagedComponent(customId)) {
-              return;
+  return true;
+}
