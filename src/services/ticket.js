@@ -1190,7 +1190,6 @@ export async function deleteTicket(channel, deleter) {
               ticketNumber,
               userId: ticketData.userId,
               executorId: deleter.id,
-              reason: ticketData.closeReason || ticketData.reason || undefined,
               attachments: [transcriptResult.attachment],
               metadata: {
                 messageCount: transcriptResult.messageCount,
