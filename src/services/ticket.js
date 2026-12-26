@@ -915,6 +915,41 @@ function formatRoTimestamp(ts) {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
 }
 
+async function resolveDiscordMentions(raw, guild) {
+  if (!raw) return '';
+  let text = String(raw);
+
+  const userIds = [...new Set([...text.matchAll(/<@!?(\d{17,20})>/g)].map((m) => m[1]))];
+  for (const id of userIds) {
+    const member =
+      guild?.members?.cache?.get(id) ||
+      (guild?.members?.fetch ? await guild.members.fetch(id).catch(() => null) : null);
+    const user =
+      member?.user ||
+      guild?.client?.users?.cache?.get(id) ||
+      (guild?.client?.users?.fetch ? await guild.client.users.fetch(id).catch(() => null) : null);
+    const label = member?.displayName || user?.globalName || user?.username || 'user';
+    text = text.replace(
+      new RegExp(`<@!?${id}>`, 'g'),
+      `[[MENTION_USER:${id}:${encodeURIComponent(label)}]]`
+    );
+  }
+
+  const roleIds = [...new Set([...text.matchAll(/<@&(\d{17,20})>/g)].map((m) => m[1]))];
+  for (const id of roleIds) {
+    const role =
+      guild?.roles?.cache?.get(id) ||
+      (guild?.roles?.fetch ? await guild.roles.fetch(id).catch(() => null) : null);
+    const label = role?.name || 'role';
+    text = text.replace(
+      new RegExp(`<@&${id}>`, 'g'),
+      `[[MENTION_ROLE:${id}:${encodeURIComponent(label)}]]`
+    );
+  }
+
+  return text;
+}
+
 function formatDiscordInline(raw) {
   if (!raw) return '';
   let html = escapeHtml(String(raw));
@@ -925,6 +960,22 @@ function formatDiscordInline(raw) {
 
   html = html.replace(/`([^`\n]+)`/g, '<code>$1</code>');
   html = html.replace(/\|\|([\s\S]+?)\|\|/g, '<span class="spoiler">$1</span>');
+
+  html = html.replace(
+    /\[\[MENTION_USER:(\d{17,20}):([^\]]+)\]\]/g,
+    (_, id, encodedLabel) => {
+      const label = escapeHtml(decodeURIComponent(encodedLabel));
+      return `<span class="mention copyable" data-id="${id}" data-tip="ID: ${id} · apasă pentru copiere">@${label}</span>`;
+    }
+  );
+
+  html = html.replace(
+    /\[\[MENTION_ROLE:(\d{17,20}):([^\]]+)\]\]/g,
+    (_, id, encodedLabel) => {
+      const label = escapeHtml(decodeURIComponent(encodedLabel));
+      return `<span class="mention copyable" data-id="${id}" data-tip="ID: ${id} · apasă pentru copiere">@${label}</span>`;
+    }
+  );
 
   html = html.replace(
     /&lt;@!?(\d{17,20})&gt;/g,
@@ -942,6 +993,7 @@ function formatDiscordInline(raw) {
 
   html = html.replace(/\*\*([\s\S]+?)\*\*/g, '<strong>$1</strong>');
   html = html.replace(/\*(?!\*)([^*\n]+)\*/g, '<em>$1</em>');
+  html = html.replace(/\n/g, '<br>');
 
   return html;
 }
@@ -973,12 +1025,24 @@ export async function generateTranscript(channel, ticketData = null) {
     const ticketNum = paddedNum ? `#${paddedNum}` : channel.name;
     const isStaffReport = ticketData?.category === 'report_staff';
 
-    const guildName = channel.guild?.name || 'Server';
-    const openerName =
+    const guild = channel.guild;
+    const guildName = guild?.name || 'Server';
+    const openerId = ticketData?.userId || ticketData?.authorId || null;
+    let openerName =
       ticketData?.authorTag ||
       ticketData?.authorName ||
-      ticketData?.userId ||
+      openerId ||
       'Nespecificat';
+
+    if (openerId && guild) {
+      const openerMember =
+        guild.members?.cache?.get(openerId) ||
+        (guild.members?.fetch ? await guild.members.fetch(openerId).catch(() => null) : null);
+      if (openerMember) {
+        openerName = openerMember.displayName || openerMember.user?.username || openerName;
+      }
+    }
+
     const categoryLabel = ticketData?.category || 'General';
     const reasonLabel =
       ticketData?.closeReason || ticketData?.reason || 'Nespecificat';
@@ -990,78 +1054,88 @@ export async function generateTranscript(channel, ticketData = null) {
     let prevAuthorId = null;
     let prevTime = 0;
 
-    const renderedMessages = messages
-      .map((msg, idx) => {
-        const authorId = msg.author?.id || 'unknown';
-        const authorName =
-          msg.member?.displayName ||
-          msg.author?.globalName ||
-          msg.author?.username ||
-          'Unknown';
-        const isBot = Boolean(msg.author?.bot);
-        const avatarUrl =
-          !isStaffReport && typeof msg.author?.displayAvatarURL === 'function'
-            ? msg.author.displayAvatarURL({ extension: 'png', size: 64 })
+    const renderedMessages = [];
+    for (let idx = 0; idx < messages.length; idx++) {
+      const msg = messages[idx];
+      const authorId = msg.author?.id || 'unknown';
+      const authorName =
+        msg.member?.displayName ||
+        msg.author?.globalName ||
+        msg.author?.username ||
+        'Unknown';
+      const isBot = Boolean(msg.author?.bot);
+      const avatarUrl =
+        !isStaffReport && typeof msg.author?.displayAvatarURL === 'function'
+          ? msg.author.displayAvatarURL({ extension: 'png', size: 64 })
+          : '';
+      const nameColor =
+        msg.member?.displayHexColor && msg.member.displayHexColor !== '#000000'
+          ? msg.member.displayHexColor
+          : isBot
+            ? '#fb923c'
+            : '#22d3ee';
+
+      const grouped =
+        prevAuthorId === authorId &&
+        msg.createdTimestamp - prevTime < 5 * 60 * 1000 &&
+        msg.embeds.length === 0 &&
+        msg.attachments.size === 0;
+
+      prevAuthorId = authorId;
+      prevTime = msg.createdTimestamp;
+
+      const timeShort = formatRoTimestamp(msg.createdTimestamp).slice(11, 16);
+      const bodyParts = [];
+
+      if (msg.content) {
+        const resolved = await resolveDiscordMentions(msg.content, guild);
+        bodyParts.push(`<div class="text">${formatDiscordInline(resolved)}</div>`);
+      }
+
+      if (msg.attachments.size) {
+        for (const att of msg.attachments.values()) {
+          const isImg = /\.(png|jpe?g|gif|webp)(\?|$)/i.test(att.name || att.url || '');
+          if (isImg) {
+            bodyParts.push(
+              `<img class="attachment" src="${escapeHtml(att.url)}" alt="${escapeHtml(att.name || 'attachment')}">`
+            );
+          } else {
+            bodyParts.push(
+              `<div class="attachment-file"><a href="${escapeHtml(att.url)}" target="_blank" rel="noopener">📎 ${escapeHtml(att.name || 'fișier')}</a></div>`
+            );
+          }
+        }
+      }
+
+      if (msg.embeds.length) {
+        for (const emb of msg.embeds) {
+          const title = emb.title ? `<div class="embed-title">${escapeHtml(emb.title)}</div>` : '';
+          const resolvedDesc = emb.description
+            ? await resolveDiscordMentions(emb.description, guild)
             : '';
-        const nameColor =
-          msg.member?.displayHexColor && msg.member.displayHexColor !== '#000000'
-            ? msg.member.displayHexColor
-            : isBot
-              ? '#fb923c'
-              : '#22d3ee';
-
-        const grouped =
-          prevAuthorId === authorId &&
-          msg.createdTimestamp - prevTime < 5 * 60 * 1000 &&
-          msg.embeds.length === 0 &&
-          msg.attachments.size === 0;
-
-        prevAuthorId = authorId;
-        prevTime = msg.createdTimestamp;
-
-        const timeShort = formatRoTimestamp(msg.createdTimestamp).slice(11, 16);
-        const bodyParts = [];
-
-        if (msg.content) {
-          bodyParts.push(`<div class="text">${formatDiscordInline(msg.content)}</div>`);
+          const desc = resolvedDesc
+            ? `<div class="embed-desc">${formatDiscordInline(resolvedDesc)}</div>`
+            : '';
+          bodyParts.push(`<div class="embed">${title}${desc}</div>`);
         }
+      }
 
-        if (msg.attachments.size) {
-          for (const att of msg.attachments.values()) {
-            const isImg = /\.(png|jpe?g|gif|webp)(\?|$)/i.test(att.name || att.url || '');
-            if (isImg) {
-              bodyParts.push(
-                `<img class="attachment" src="${escapeHtml(att.url)}" alt="${escapeHtml(att.name || 'attachment')}">`
-              );
-            } else {
-              bodyParts.push(
-                `<div class="attachment-file"><a href="${escapeHtml(att.url)}" target="_blank" rel="noopener">📎 ${escapeHtml(att.name || 'fișier')}</a></div>`
-              );
-            }
-          }
-        }
+      const inner = bodyParts.join('') || '<div class="text muted">Fără conținut text</div>';
 
-        if (msg.embeds.length) {
-          for (const emb of msg.embeds) {
-            const title = emb.title ? `<div class="embed-title">${escapeHtml(emb.title)}</div>` : '';
-            const desc = emb.description
-              ? `<div class="embed-desc">${formatDiscordInline(emb.description)}</div>`
-              : '';
-            bodyParts.push(`<div class="embed">${title}${desc}</div>`);
-          }
-        }
-
-        if (grouped) {
-          return `<div class="msg grouped" id="m${idx}"><time class="gutter-time" title="${escapeHtml(formatRoTimestamp(msg.createdTimestamp))}">${escapeHtml(timeShort)}</time><div class="body">${bodyParts.join('')}</div></div>`;
-        }
-
+      if (grouped) {
+        renderedMessages.push(
+          `<div class="msg grouped" id="m${idx}"><time class="gutter-time" title="${escapeHtml(formatRoTimestamp(msg.createdTimestamp))}">${escapeHtml(timeShort)}</time><div class="body">${inner}</div></div>`
+        );
+      } else {
         const avatarEl = avatarUrl
           ? `<img class="avatar" src="${escapeHtml(avatarUrl)}" alt="">`
           : `<div class="avatar"></div>`;
 
-        return `<div class="msg" id="m${idx}">${avatarEl}<div class="body"><div class="head"><span class="author copyable" data-id="${escapeHtml(authorId)}" data-tip="ID: ${escapeHtml(authorId)} · apasă pentru copiere" style="color:${escapeHtml(nameColor)}">${escapeHtml(authorName)}</span>${isBot ? '<span class="bot">BOT</span>' : ''}<span class="time">${escapeHtml(formatRoTimestamp(msg.createdTimestamp))}</span></div>${bodyParts.join('')}</div></div>`;
-      })
-      .join('\n');
+        renderedMessages.push(
+          `<div class="msg" id="m${idx}">${avatarEl}<div class="body"><div class="head"><span class="author copyable" data-id="${escapeHtml(authorId)}" data-tip="ID: ${escapeHtml(authorId)} · apasă pentru copiere" style="color:${escapeHtml(nameColor)}">${escapeHtml(authorName)}</span>${isBot ? '<span class="bot">BOT</span>' : ''}<span class="time">${escapeHtml(formatRoTimestamp(msg.createdTimestamp))}</span></div>${inner}</div></div>`
+        );
+      }
+    }
 
     const watermarks = Array.from({ length: 9 }, () => '<span>TRANSCRIPT</span>').join('');
 
@@ -1136,6 +1210,7 @@ export async function generateTranscript(channel, ticketData = null) {
   .codeblock { background: #2b2d31; border: 1px solid #1e1f22; border-radius: 6px; padding: 8px 10px; margin: 4px 0; white-space: pre-wrap; font-family: Consolas, "Courier New", monospace; font-size: 13px; }
   .spoiler { background: #1e1f22; color: transparent; border-radius: 4px; padding: 0 2px; cursor: pointer; }
   .spoiler:hover { color: inherit; background: #2b2d31; }
+  .muted { color: #949ba4; font-style: italic; }
   .attachment { max-width: 420px; max-height: 320px; border-radius: 8px; margin-top: 8px; display: block; }
   .attachment-file { margin-top: 8px; }
   .attachment-file a { color: #00a8fc; text-decoration: none; }
@@ -1181,7 +1256,7 @@ export async function generateTranscript(channel, ticketData = null) {
     </table>
   </div>
   <div class="chat">
-${renderedMessages || '<div class="msg"><div class="body"><div class="text">Nu există mesaje.</div></div></div>'}
+${renderedMessages.join('\n') || '<div class="msg"><div class="body"><div class="text">Nu există mesaje.</div></div></div>'}
   </div>
 </div>
 <script>
@@ -1222,7 +1297,7 @@ document.addEventListener('click', function (event) {
       : `transcript-${safeName}.html`;
     const attachment = new AttachmentBuilder(buffer, { name: fileName });
 
-    logger.info('✅ Successfully generated HTML transcript', {
+    logger.info('Successfully generated HTML transcript', {
       channelId: channel.id,
       channelName: channel.name,
       fileName,
@@ -1232,7 +1307,7 @@ document.addEventListener('click', function (event) {
 
     return { attachment, messageCount: messages.length };
   } catch (error) {
-    logger.error('❌ Failed to generate HTML transcript:', error);
+    logger.error('Failed to generate HTML transcript:', error);
     return null;
   }
 }
