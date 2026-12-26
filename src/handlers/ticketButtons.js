@@ -130,7 +130,7 @@ const createTicketHandler = {
         return;
       }
 
-      const config = await getGuildConfig(client, interaction.guildId);
+      const config = (await getGuildConfig(client, interaction.guildId)) || {};
       const maxTicketsPerUser = config.maxTicketsPerUser || 3;
       const currentTicketCount = await getUserTicketCount(interaction.guildId, interaction.user.id);
 
@@ -143,28 +143,32 @@ const createTicketHandler = {
       }
 
       const menu = new StringSelectMenuBuilder()
-        .setCustomId('ticket:create')
+        .setCustomId('ticket:open_select')
         .setPlaceholder('Alege categoria tichetului...')
         .addOptions(
           {
             label: 'Report Staff',
             value: 'report_staff',
-            description: 'Doar Admin',
+            description: 'Confidențial — doar Admin / Owner',
+            emoji: '🛡️',
           },
           {
             label: 'Report Member',
             value: 'report_member',
             description: 'Raportează un membru',
+            emoji: '🚨',
           },
           {
             label: 'Partnerships',
             value: 'partnerships',
             description: 'Parteneriate și colaborări',
+            emoji: '🤝',
           },
           {
             label: 'Întrebări',
             value: 'questions',
             description: 'Întrebări generale',
+            emoji: '❓',
           }
         );
 
@@ -196,7 +200,7 @@ const createTicketModalHandler = {
       if (!deferSuccess) return;
 
       const reason = interaction.fields.getTextInputValue('reason');
-      const config = await getGuildConfig(client, interaction.guildId);
+      const config = (await getGuildConfig(client, interaction.guildId)) || {};
       const categoryId = config.ticketCategoryId || null;
 
       const { channel } = await createTicket(
@@ -391,50 +395,33 @@ const pinTicketHandler = {
       }
 
       const hasPingEmoji = channel.name.startsWith('📌');
+      const newChannelName = hasPingEmoji
+        ? channel.name.replace(/^📌\s*/, '')
+        : `📌 ${channel.name}`;
 
-      if (hasPingEmoji) {
-        const newName = channel.name.replace(/^📌\s*/, '');
-        await channel.edit({ name: newName, position: 999 });
+      await channel.edit({
+        name: newChannelName,
+        position: hasPingEmoji ? 999 : 0,
+      });
 
-        await interaction.editReply({
-          embeds: [
-            createEmbed({
-              title: '📌 Ticket Unpinned',
-              description: 'This ticket has been unpinned and moved back to normal position.',
-              color: 0x95a5a6,
-            }),
-          ],
-          flags: MessageFlags.Ephemeral,
-        });
+      await interaction.editReply({
+        embeds: [
+          createEmbed({
+            title: hasPingEmoji ? '📌 Ticket Unpinned' : '📌 Ticket Pinned',
+            description: hasPingEmoji
+              ? 'This ticket has been unpinned and moved back to normal position.'
+              : 'This ticket has been pinned to the top of the category.',
+            color: hasPingEmoji ? 0x95a5a6 : 0x3498db,
+          }),
+        ],
+      });
 
-        logger.info('Ticket unpinned', {
-          guildId: interaction.guildId,
-          channelId: channel.id,
-          channelName: newName,
-          userId: interaction.user.id,
-        });
-      } else {
-        const pinnedName = `📌 ${channel.name}`;
-        await channel.edit({ name: pinnedName, position: 0 });
-
-        await interaction.editReply({
-          embeds: [
-            createEmbed({
-              title: '📌 Ticket Pinned',
-              description: 'This ticket has been pinned to the top of the category.',
-              color: 0x3498db,
-            }),
-          ],
-          flags: MessageFlags.Ephemeral,
-        });
-
-        logger.info('Ticket pinned', {
-          guildId: interaction.guildId,
-          channelId: channel.id,
-          channelName: pinnedName,
-          userId: interaction.user.id,
-        });
-      }
+      logger.info(hasPingEmoji ? 'Ticket unpinned' : 'Ticket pinned', {
+        guildId: interaction.guildId,
+        channelId: channel.id,
+        channelName: newChannelName,
+        userId: interaction.user.id,
+      });
 
       await logTicketEvent({
         client: interaction.client,
@@ -447,7 +434,7 @@ const pinTicketHandler = {
           executorId: interaction.user.id,
           metadata: {
             isPinned: !hasPingEmoji,
-            newChannelName: hasPingEmoji ? channel.name.replace(/^📌\s*/, '') : `📌 ${channel.name}`,
+            newChannelName,
           },
         },
       });
