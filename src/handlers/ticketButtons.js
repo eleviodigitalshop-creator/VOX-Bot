@@ -1,3 +1,4 @@
+import zlib from 'node:zlib';
 import {
   ModalBuilder,
   TextInputBuilder,
@@ -5,6 +6,7 @@ import {
   ActionRowBuilder,
   MessageFlags,
   StringSelectMenuBuilder,
+  AttachmentBuilder,
 } from 'discord.js';
 import { createEmbed, successEmbed } from '../utils/embeds.js';
 import {
@@ -31,6 +33,73 @@ import {
   createError,
 } from '../utils/errorHandler.js';
 import { getTicketPermissionContext } from '../utils/ticket/ticketPermissions.js';
+
+function crc32(buf) {
+  let crc = 0xffffffff;
+  for (let i = 0; i < buf.length; i++) {
+    crc ^= buf[i];
+    for (let j = 0; j < 8; j++) {
+      crc = (crc >>> 1) ^ (crc & 1 ? 0xedb88320 : 0);
+    }
+  }
+  return (crc ^ 0xffffffff) >>> 0;
+}
+
+function createStoredZipBuffer(fileName, contentBuffer) {
+  const nameBuf = Buffer.from(fileName, 'utf8');
+  const dataBuf = Buffer.isBuffer(contentBuffer)
+    ? contentBuffer
+    : Buffer.from(contentBuffer, 'utf8');
+  const crc = crc32(dataBuf);
+  const size = dataBuf.length;
+
+  const localHeader = Buffer.alloc(30 + nameBuf.length);
+  localHeader.writeUInt32LE(0x04034b50, 0);
+  localHeader.writeUInt16LE(20, 4);
+  localHeader.writeUInt16LE(0x0800, 6);
+  localHeader.writeUInt16LE(0, 8);
+  localHeader.writeUInt16LE(0, 10);
+  localHeader.writeUInt16LE(0, 12);
+  localHeader.writeUInt32LE(crc, 14);
+  localHeader.writeUInt32LE(size, 18);
+  localHeader.writeUInt32LE(size, 22);
+  localHeader.writeUInt16LE(nameBuf.length, 26);
+  localHeader.writeUInt16LE(0, 28);
+  nameBuf.copy(localHeader, 30);
+
+  const centralHeader = Buffer.alloc(46 + nameBuf.length);
+  centralHeader.writeUInt32LE(0x02014b50, 0);
+  centralHeader.writeUInt16LE(20, 4);
+  centralHeader.writeUInt16LE(20, 6);
+  centralHeader.writeUInt16LE(0x0800, 8);
+  centralHeader.writeUInt16LE(0, 10);
+  centralHeader.writeUInt16LE(0, 12);
+  centralHeader.writeUInt16LE(0, 14);
+  centralHeader.writeUInt32LE(crc, 16);
+  centralHeader.writeUInt32LE(size, 20);
+  centralHeader.writeUInt32LE(size, 24);
+  centralHeader.writeUInt16LE(nameBuf.length, 28);
+  centralHeader.writeUInt16LE(0, 30);
+  centralHeader.writeUInt16LE(0, 32);
+  centralHeader.writeUInt16LE(0, 34);
+  centralHeader.writeUInt16LE(0, 36);
+  centralHeader.writeUInt32LE(0, 38);
+  centralHeader.writeUInt32LE(0, 42);
+  nameBuf.copy(centralHeader, 46);
+
+  const centralOffset = localHeader.length + dataBuf.length;
+  const eocd = Buffer.alloc(22);
+  eocd.writeUInt32LE(0x06054b50, 0);
+  eocd.writeUInt16LE(0, 4);
+  eocd.writeUInt16LE(0, 6);
+  eocd.writeUInt16LE(1, 8);
+  eocd.writeUInt16LE(1, 10);
+  eocd.writeUInt32LE(centralHeader.length, 12);
+  eocd.writeUInt32LE(centralOffset, 16);
+  eocd.writeUInt16LE(0, 20);
+
+  return Buffer.concat([localHeader, dataBuf, centralHeader, eocd]);
+}
 
 async function ensureGuildContext(interaction) {
   if (interaction.inGuild()) {
@@ -577,7 +646,14 @@ const transcriptTicketHandler = {
       }
 
       const transcriptResult = await generateTranscript(interaction.channel, ticketData);
-      if (!transcriptResult?.attachment) {
+      const rawAttachment = transcriptResult?.attachment;
+      const htmlBuffer = rawAttachment?.attachment
+        ? Buffer.isBuffer(rawAttachment.attachment)
+          ? rawAttachment.attachment
+          : Buffer.from(rawAttachment.attachment)
+        : null;
+
+      if (!htmlBuffer) {
         await interaction.editReply({
           embeds: [
             createEmbed({
@@ -590,19 +666,21 @@ const transcriptTicketHandler = {
         return;
       }
 
+      const htmlName = rawAttachment.name || `transcript-${interaction.channel.name}.html`;
+      const zipName = htmlName.replace(/\.html$/i, '.zip');
+      const zipBuffer = createStoredZipBuffer(htmlName, htmlBuffer);
+      const zipAttachment = new AttachmentBuilder(zipBuffer, { name: zipName });
+      const htmlAttachment = new AttachmentBuilder(htmlBuffer, { name: htmlName });
+
       await targetChannel.send({
         content: `📄 Transcript generat de ${interaction.user} pentru **${interaction.channel.name}** (${transcriptResult.messageCount} mesaje).`,
-        files: [transcriptResult.attachment],
+        files: [zipAttachment],
         allowedMentions: { parse: [] },
       });
 
       await interaction.editReply({
-        embeds: [
-          successEmbed(
-            'Transcript trimis',
-            `Transcriptul (${transcriptResult.messageCount} mesaje) a fost trimis în ${targetChannel}.`
-          ),
-        ],
+        content: `Transcript generat (${transcriptResult.messageCount} mesaje) și trimis în ${targetChannel}.`,
+        files: [htmlAttachment],
       });
     } catch (error) {
       await sendFallbackError(
