@@ -16,8 +16,10 @@ import {
   unclaimTicket,
   reopenTicket,
   deleteTicket,
+  generateTranscript,
 } from '../services/ticket.js';
 import { getGuildConfig } from '../services/config/guildConfig.js';
+import { getTicketData } from '../utils/database.js';
 import { logTicketEvent } from '../utils/ticket/ticketLogging.js';
 import { logger } from '../utils/logger.js';
 import { InteractionHelper } from '../utils/interactionHelper.js';
@@ -350,7 +352,7 @@ const priorityTicketHandler = {
         return;
       }
 
-      await updateTicketPriority(interaction.channel, priority, interaction.user);
+      await updateTicketPriority(interaction.channel, interaction.user, priority);
       await interaction.editReply({
         embeds: [
           successEmbed(
@@ -512,6 +514,71 @@ const reopenTicketHandler = {
   },
 };
 
+const transcriptTicketHandler = {
+  name: 'ticket_transcript',
+  async execute(interaction, client) {
+    try {
+      if (!(await ensureGuildContext(interaction))) return;
+
+      const context = await assertTicketPermission(
+        interaction,
+        client,
+        'generate transcripts',
+        { allowTicketCreator: true },
+        2000
+      );
+
+      const deferSuccess = await InteractionHelper.safeDefer(interaction, {
+        flags: MessageFlags.Ephemeral,
+      });
+      if (!deferSuccess) return;
+
+      const ticketData =
+        context.ticketData ||
+        (await getTicketData(interaction.guildId, interaction.channel.id).catch(() => null));
+
+      const transcriptResult = await generateTranscript(interaction.channel, ticketData);
+      if (!transcriptResult?.attachment) {
+        await interaction.editReply({
+          embeds: [createEmbed({ title: 'Error', description: 'Nu am putut genera transcriptul.', color: 'error' })],
+        });
+        return;
+      }
+
+      const config = (await getGuildConfig(client, interaction.guildId)) || {};
+      const isStaffReport = ticketData?.category === 'report_staff';
+      const transcriptChannelId = isStaffReport
+        ? config.staffReportLogChannelId || process.env.ADMIN_TICKETS_LOG_CHANNEL_ID || null
+        : config.ticketTranscriptChannelId || null;
+
+      if (transcriptChannelId && transcriptChannelId !== interaction.channel.id) {
+        const targetChannel =
+          interaction.guild.channels.cache.get(transcriptChannelId) ||
+          (await interaction.guild.channels.fetch(transcriptChannelId).catch(() => null));
+
+        if (targetChannel?.isTextBased?.()) {
+          await targetChannel.send({
+            content: `Transcript generat de ${interaction.user} pentru **${interaction.channel.name}** (${transcriptResult.messageCount} mesaje).`,
+            files: [transcriptResult.attachment],
+          });
+        }
+      }
+
+      await interaction.editReply({
+        content: `Transcript generat (${transcriptResult.messageCount} mesaje).`,
+        files: [transcriptResult.attachment],
+      });
+    } catch (error) {
+      await sendFallbackError(
+        interaction,
+        'An error occurred while generating the transcript.',
+        'Error generating ticket transcript:',
+        error
+      );
+    }
+  },
+};
+
 const deleteTicketHandler = {
   name: 'ticket_delete',
   async execute(interaction, client) {
@@ -550,5 +617,6 @@ export {
   pinTicketHandler,
   unclaimTicketHandler,
   reopenTicketHandler,
+  transcriptTicketHandler,
   deleteTicketHandler,
 };
