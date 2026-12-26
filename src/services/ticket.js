@@ -12,6 +12,7 @@ import { getGuildConfig } from './config/guildConfig.js';
 import {
   getTicketData,
   saveTicketData,
+  deleteTicketData,
   getOpenTicketCountForUser,
   incrementTicketCounter,
 } from '../utils/database.js';
@@ -292,6 +293,7 @@ export async function createTicket(
         priority: priority || 'none',
         metadata: {
           channelId: channel.id,
+          channelName: channel.name,
           categoryName: category?.name || 'Default',
         },
       },
@@ -498,6 +500,7 @@ export async function closeTicket(channel, closer, reason = 'No reason provided'
           dmSent: dmOnClose,
           closedAt: ticketData.closedAt,
           movedToClosedCategory,
+          channelName: channel.name,
         },
       },
     });
@@ -595,6 +598,7 @@ export async function claimTicket(channel, claimer) {
         executorId: claimer.id,
         metadata: {
           claimedAt: ticketData.claimedAt,
+          channelName: channel.name,
         },
       },
     });
@@ -680,6 +684,9 @@ export async function unclaimTicket(channel, unclaimer) {
         ticketNumber,
         userId: ticketData.userId,
         executorId: unclaimer.id,
+        metadata: {
+          channelName: channel.name,
+        },
       },
     });
 
@@ -870,6 +877,7 @@ export async function updateTicketPriority(channel, updater, priority = 'none') 
         priority: normalizedPriority,
         metadata: {
           updatedAt: ticketData.priorityUpdatedAt,
+          channelName: channel.name,
         },
       },
     });
@@ -895,15 +903,20 @@ function escapeHtml(text) {
     .replace(/'/g, '&#039;');
 }
 
-async function generateTranscript(channel) {
+function getInitials(name) {
+  const clean = String(name || '?').trim();
+  return clean.slice(0, 2).toUpperCase();
+}
+
+export async function generateTranscript(channel, ticketData = null) {
   try {
-    logger.debug('Generating transcript for channel', {
+    logger.debug('Generating HTML transcript for channel', {
       channelId: channel.id,
       channelName: channel.name,
     });
 
     const messages = [];
-    let before = undefined;
+    let before;
     let batch;
     do {
       batch = await channel.messages.fetch({ limit: 100, ...(before ? { before } : {}) });
@@ -914,47 +927,172 @@ async function generateTranscript(channel) {
 
     messages.sort((a, b) => a.createdTimestamp - b.createdTimestamp);
 
-    const rows = messages
+    const ticketNum = ticketData?.ticketNumber
+      ? `#${String(ticketData.ticketNumber).padStart(4, '0')}`
+      : channel.name;
+    const category = escapeHtml(ticketData?.category || 'general');
+    const isStaffReport = ticketData?.category === 'report_staff';
+    const exportedAt = `${new Date().toISOString().replace('T', ' ').slice(0, 19)} UTC`;
+
+    const renderedMessages = messages
       .map((msg) => {
-        const ts = new Date(msg.createdTimestamp).toISOString().replace('T', ' ').slice(0, 19);
-        const author = escapeHtml(msg.author?.tag ?? msg.author?.username ?? 'Unknown');
-        const atts = [...msg.attachments.values()]
-          .map((a) => `<div><a href="${escapeHtml(a.url)}">${escapeHtml(a.name)}</a></div>`)
-          .join('');
-        const content = escapeHtml(
-          msg.content || (msg.embeds.length ? '[embed]' : msg.attachments.size ? '[attachment]' : '')
-        );
-        return `<tr><td class="ts">${ts}</td><td class="author">${author}</td><td class="msg">${content}${atts}</td></tr>`;
+        const ts = `${new Date(msg.createdTimestamp).toISOString().replace('T', ' ').slice(0, 19)} UTC`;
+        const authorName = msg.author?.tag ?? msg.author?.username ?? 'Unknown';
+        const author = escapeHtml(authorName);
+        const initials = escapeHtml(getInitials(authorName));
+        const isBot = Boolean(msg.author?.bot);
+        const dataType = isBot ? 'bot' : 'user';
+        const avatarClass = isBot ? (isStaffReport ? 'avatar admin' : 'avatar bot') : 'avatar';
+
+        const contentHtml = msg.content
+          ? `<div class="msg-text">${escapeHtml(msg.content)}</div>`
+          : '';
+
+        const attachmentsHtml = msg.attachments.size
+          ? `<div class="attachments">${[...msg.attachments.values()]
+              .map(
+                (a) =>
+                  `<a class="att-link" href="${escapeHtml(a.url)}" target="_blank" rel="noopener">📎 ${escapeHtml(a.name)}</a>`
+              )
+              .join('')}</div>`
+          : '';
+
+        const embedsHtml = msg.embeds.length
+          ? msg.embeds
+              .map((emb) => {
+                const title = emb.title ? `<div class="embed-title">${escapeHtml(emb.title)}</div>` : '';
+                const desc = emb.description
+                  ? `<div class="embed-desc">${escapeHtml(emb.description)}</div>`
+                  : '';
+                const fields = emb.fields?.length
+                  ? `<div class="embed-fields">${emb.fields
+                      .map(
+                        (f) =>
+                          `<div><div class="field-name">${escapeHtml(f.name)}</div><div class="field-val">${escapeHtml(f.value)}</div></div>`
+                      )
+                      .join('')}</div>`
+                  : '';
+                return `<div class="embed">${title}${desc}${fields}</div>`;
+              })
+              .join('')
+          : '';
+
+        return `
+      <article class="msg" data-type="${dataType}">
+        <div class="${avatarClass}">${initials}</div>
+        <div class="msg-body">
+          <div class="msg-header">
+            <span class="author">${author}</span>
+            ${isBot ? '<span class="tag">APP</span>' : ''}
+            <span class="timestamp">${ts}</span>
+          </div>
+          ${contentHtml}
+          ${attachmentsHtml}
+          ${embedsHtml}
+        </div>
+      </article>`;
       })
       .join('\n');
 
     const html = `<!DOCTYPE html>
-<html lang="en">
+<html lang="ro">
 <head>
-<meta charset="UTF-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Transcript – #${escapeHtml(channel.name)}</title>
-<style>
-body{font-family:sans-serif;background:#36393f;color:#dcddde;margin:0;padding:16px}
-h1{color:#fff;font-size:1.2rem;margin-bottom:8px}
-table{width:100%;border-collapse:collapse;font-size:0.85rem}
-th{background:#2f3136;color:#8e9297;padding:6px 8px;text-align:left;border-bottom:2px solid #202225}
-td{padding:4px 8px;border-bottom:1px solid #40444b;vertical-align:top}
-.ts{color:#72767d;white-space:nowrap;width:160px}
-.author{color:#7289da;white-space:nowrap;width:160px}
-.msg{word-break:break-word}
-a{color:#00a8fc}
-</style>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Transcript ${escapeHtml(ticketNum)} — ${escapeHtml(channel.name)} | VOX-Bot</title>
+  <style>
+    :root {
+      --bg-app: #1e1f22; --bg-sidebar: #2b2d31; --bg-chat: #313338;
+      --bg-msg-hover: #2e3035; --border: #3f4147; --text-main: #dbdee1;
+      --text-muted: #949ba4; --text-bright: #f2f3f5; --accent: #5865f2;
+      --accent-soft: rgba(88, 101, 242, 0.16); --danger: #da373c;
+      --danger-soft: rgba(218, 55, 60, 0.15);
+      --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      --sans: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; background: var(--bg-app); color: var(--text-main); font-family: var(--sans); }
+    .topbar { position: sticky; top: 0; z-index: 10; display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 14px 24px; background: var(--bg-sidebar); border-bottom: 1px solid var(--border); flex-wrap: wrap; }
+    .title { font-weight: 700; color: var(--text-bright); display: flex; gap: 10px; align-items: center; }
+    .badge { font-size: 11px; padding: 3px 8px; border-radius: 999px; background: var(--danger-soft); color: #ff7b7f; text-transform: uppercase; }
+    button, .filter-btn { font-family: inherit; font-size: 12.5px; font-weight: 600; color: var(--text-bright); background: #383a40; border: 1px solid #4e5058; border-radius: 6px; padding: 6px 12px; cursor: pointer; }
+    button.primary { background: var(--accent); border-color: var(--accent); }
+    .filter-btn.active { background: var(--accent-soft); border-color: var(--accent); color: #c9d0ff; }
+    .container { max-width: 1020px; margin: 24px auto 56px; padding: 0 20px; }
+    .meta-card { background: var(--bg-sidebar); border: 1px solid var(--border); border-radius: 10px; padding: 16px 20px; margin-bottom: 16px; display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 12px; }
+    .meta-card label { display: block; font-size: 11px; color: var(--text-muted); text-transform: uppercase; }
+    .meta-card span { font-family: var(--mono); font-weight: 600; color: var(--text-bright); }
+    .filters { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 12px; }
+    .search { margin-left: auto; min-width: 220px; background: var(--bg-sidebar); color: var(--text-bright); border: 1px solid var(--border); border-radius: 6px; padding: 6px 11px; font-size: 13px; }
+    .chat-box { background: var(--bg-chat); border: 1px solid var(--border); border-radius: 10px; overflow: hidden; }
+    .msg { display: flex; gap: 14px; padding: 14px 20px; border-bottom: 1px solid rgba(255,255,255,.04); }
+    .msg:last-child { border-bottom: none; }
+    .msg:hover { background: var(--bg-msg-hover); }
+    .avatar { width: 40px; height: 40px; border-radius: 50%; display: grid; place-items: center; font-weight: 700; color: #fff; background: var(--accent); flex-shrink: 0; }
+    .avatar.bot { background: #4752c4; }
+    .avatar.admin { background: #991b1b; }
+    .msg-header { display: flex; gap: 8px; align-items: center; margin-bottom: 4px; flex-wrap: wrap; }
+    .author { font-weight: 700; color: var(--text-bright); }
+    .tag { font-size: 10px; font-weight: 700; padding: 1px 6px; border-radius: 4px; background: var(--accent); color: #fff; }
+    .timestamp { font-size: 11.5px; color: var(--text-muted); font-family: var(--mono); }
+    .msg-text { white-space: pre-wrap; word-break: break-word; font-size: 14px; }
+    .attachments { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+    .att-link { color: #00a8fc; font-size: 13px; text-decoration: none; background: var(--bg-sidebar); padding: 4px 8px; border-radius: 4px; border: 1px solid var(--border); }
+    .embed { margin-top: 8px; max-width: 540px; background: var(--bg-sidebar); border-left: 4px solid var(--accent); border-radius: 4px; padding: 10px 14px; }
+    .embed-title { font-weight: 700; color: var(--text-bright); margin-bottom: 4px; }
+    .embed-desc { font-size: 13px; }
+    .embed-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 8px; margin-top: 8px; }
+    .field-name { font-size: 11px; color: var(--text-muted); text-transform: uppercase; }
+    .field-val { font-size: 13px; color: var(--text-bright); }
+    @media print { .topbar, .filters { display: none; } body { background: #fff; color: #111; } .chat-box, .meta-card { background: #fff; border-color: #ddd; } }
+  </style>
 </head>
 <body>
-<h1>📜 Transcript – #${escapeHtml(channel.name)}</h1>
-<p style="color:#72767d">${messages.length} message(s) exported on ${new Date().toUTCString()}</p>
-<table>
-<thead><tr><th>Timestamp (UTC)</th><th>Author</th><th>Message</th></tr></thead>
-<tbody>
-${rows}
-</tbody>
-</table>
+  <header class="topbar">
+    <div class="title">
+      <span># ${escapeHtml(channel.name)}</span>
+      ${isStaffReport ? '<span class="badge">Report Staff • Izolat</span>' : ''}
+    </div>
+    <button class="primary" onclick="window.print()">Salvează / Printează PDF</button>
+  </header>
+  <main class="container">
+    <section class="meta-card">
+      <div><label>Tichet</label><span>${escapeHtml(ticketNum)}</span></div>
+      <div><label>Categorie</label><span>${category}</span></div>
+      <div><label>Mesaje</label><span>${messages.length}</span></div>
+      <div><label>Exportat</label><span>${escapeHtml(exportedAt)}</span></div>
+    </section>
+    <div class="filters">
+      <button class="filter-btn active" data-filter="all">Toate (${messages.length})</button>
+      <button class="filter-btn" data-filter="user">Membru</button>
+      <button class="filter-btn" data-filter="bot">Bot</button>
+      <input id="search" class="search" type="search" placeholder="Caută în transcript..." />
+    </div>
+    <section class="chat-box">
+      ${renderedMessages || '<div class="msg"><div class="msg-body">Nu există mesaje în acest tichet.</div></div>'}
+    </section>
+  </main>
+  <script>
+    const btns = document.querySelectorAll('.filter-btn');
+    const search = document.getElementById('search');
+    const msgs = [...document.querySelectorAll('.msg')];
+    let filter = 'all';
+    function update() {
+      const q = search.value.trim().toLowerCase();
+      msgs.forEach((m) => {
+        const okType = filter === 'all' || m.dataset.type === filter;
+        const okQuery = !q || m.textContent.toLowerCase().includes(q);
+        m.style.display = okType && okQuery ? '' : 'none';
+      });
+    }
+    btns.forEach((b) => b.addEventListener('click', () => {
+      btns.forEach((x) => x.classList.remove('active'));
+      b.classList.add('active');
+      filter = b.dataset.filter;
+      update();
+    }));
+    search.addEventListener('input', update);
+  </script>
 </body>
 </html>`;
 
@@ -962,7 +1100,7 @@ ${rows}
     const safeName = channel.name.replace(/[^a-zA-Z0-9_-]/g, '') || channel.id;
     const attachment = new AttachmentBuilder(buffer, { name: `transcript-${safeName}.html` });
 
-    logger.info('✅ Successfully generated transcript', {
+    logger.info('✅ Successfully generated HTML transcript', {
       channelId: channel.id,
       channelName: channel.name,
       messageCount: messages.length,
@@ -971,7 +1109,7 @@ ${rows}
 
     return { attachment, messageCount: messages.length };
   } catch (error) {
-    logger.error('❌ Failed to generate transcript:', {
+    logger.error('❌ Failed to generate HTML transcript:', {
       channelId: channel.id,
       channelName: channel.name,
       errorMessage: error.message,
@@ -1012,6 +1150,7 @@ export async function deleteTicket(channel, deleter) {
         executorId: deleter.id,
         metadata: {
           deletedAt: new Date().toISOString(),
+          channelName: channel.name,
         },
       },
     });
@@ -1024,7 +1163,7 @@ export async function deleteTicket(channel, deleter) {
           ticketNumber,
         });
 
-        const transcriptResult = await generateTranscript(channel).catch((err) => {
+        const transcriptResult = await generateTranscript(channel, ticketData).catch((err) => {
           logger.error('Error during transcript generation', {
             channelId: channel.id,
             ticketNumber,
@@ -1048,10 +1187,18 @@ export async function deleteTicket(channel, deleter) {
               attachments: [transcriptResult.attachment],
               metadata: {
                 messageCount: transcriptResult.messageCount,
+                channelName: channel.name,
               },
             },
           });
         }
+
+        await deleteTicketData(channel.guild.id, channel.id).catch((dbErr) => {
+          logger.warn('Failed to delete ticket record from DB before channel delete', {
+            channelId: channel.id,
+            error: dbErr?.message,
+          });
+        });
 
         await channel.delete(`Ticket deleted by ${deleter.tag}`);
       } catch (deleteError) {
