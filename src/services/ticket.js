@@ -8,27 +8,41 @@ import {
   PermissionFlagsBits,
   AttachmentBuilder,
 } from 'discord.js';
-import { buildStandardLogEmbed, formatLogLine } from '../utils/logging/logEmbeds.js';
 import { getGuildConfig } from './config/guildConfig.js';
 import {
   getTicketData,
   saveTicketData,
-  deleteTicketData,
   getOpenTicketCountForUser,
   incrementTicketCounter,
 } from '../utils/database.js';
 import { logger } from '../utils/logger.js';
-import { createEmbed, errorEmbed } from '../utils/embeds.js';
+import { createEmbed } from '../utils/embeds.js';
 import { logTicketEvent } from '../utils/ticket/ticketLogging.js';
 import { createError, ErrorTypes } from '../utils/errorHandler.js';
 import { ensureTypedServiceError, wrapServiceBoundary } from '../utils/serviceErrorBoundary.js';
 import { PRIORITY_MAP } from '../utils/helpers.js';
 
 const TICKET_CATEGORY_META = {
-  report_staff: { prefix: 'staff-report', categoryEnv: 'TICKETS_STAFF_CATEGORY_ID' },
-  report_member: { prefix: 'member-report', categoryEnv: 'TICKETS_MEMBER_CATEGORY_ID' },
-  partnerships: { prefix: 'partnership', categoryEnv: 'TICKETS_PARTNERSHIPS_CATEGORY_ID' },
-  questions: { prefix: 'question', categoryEnv: 'TICKETS_QUESTIONS_CATEGORY_ID' },
+  report_staff: {
+    prefix: 'staff-report',
+    categoryEnv: 'TICKETS_STAFF_CATEGORY_ID',
+    isolated: true,
+  },
+  report_member: {
+    prefix: 'member-report',
+    categoryEnv: 'TICKETS_MEMBER_CATEGORY_ID',
+    isolated: false,
+  },
+  partnerships: {
+    prefix: 'partnership',
+    categoryEnv: 'TICKETS_PARTNERSHIPS_CATEGORY_ID',
+    isolated: false,
+  },
+  questions: {
+    prefix: 'question',
+    categoryEnv: 'TICKETS_QUESTIONS_CATEGORY_ID',
+    isolated: false,
+  },
 };
 
 const TICKET_DELETE_DELAY_MS = 3000;
@@ -113,7 +127,7 @@ export async function createTicket(
   ticketCategory = null
 ) {
   try {
-    const config = await getGuildConfig(guild.client, guild.id);
+    const config = (await getGuildConfig(guild.client, guild.id)) || {};
     const ticketConfig = config.tickets || {};
 
     const maxTicketsPerUser = config.maxTicketsPerUser ?? 3;
@@ -129,6 +143,7 @@ export async function createTicket(
     }
 
     const categoryMeta = TICKET_CATEGORY_META[ticketCategory] || null;
+    const isIsolated = Boolean(categoryMeta?.isolated);
     const envCategoryId = categoryMeta?.categoryEnv ? process.env[categoryMeta.categoryEnv] : null;
     const effectiveCategoryId = categoryId || envCategoryId || null;
 
@@ -143,7 +158,7 @@ export async function createTicket(
 
     if (!category && !effectiveCategoryId) {
       category = await guild.channels.create({
-        name: 'Tickets',
+        name: isIsolated ? 'Admin Tickets' : 'Tickets',
         type: ChannelType.GuildCategory,
         permissionOverwrites: [
           {
@@ -171,38 +186,39 @@ export async function createTicket(
       }
     }
 
+    const overwrites = [
+      {
+        id: guild.id,
+        deny: [PermissionFlagsBits.ViewChannel],
+      },
+      {
+        id: member.id,
+        allow: [
+          PermissionFlagsBits.ViewChannel,
+          PermissionFlagsBits.SendMessages,
+          PermissionFlagsBits.AttachFiles,
+          PermissionFlagsBits.ReadMessageHistory,
+        ],
+      },
+    ];
+
+    if (!isIsolated && config.ticketStaffRoleId) {
+      overwrites.push({
+        id: config.ticketStaffRoleId,
+        allow: [
+          PermissionFlagsBits.ViewChannel,
+          PermissionFlagsBits.SendMessages,
+          PermissionFlagsBits.AttachFiles,
+          PermissionFlagsBits.ReadMessageHistory,
+        ],
+      });
+    }
+
     const channel = await guild.channels.create({
-      name: channelName,
+      name: channelName.slice(0, 95),
       type: ChannelType.GuildText,
       parent: category?.id,
-      permissionOverwrites: [
-        {
-          id: guild.id,
-          deny: [PermissionFlagsBits.ViewChannel],
-        },
-        {
-          id: member.id,
-          allow: [
-            PermissionFlagsBits.ViewChannel,
-            PermissionFlagsBits.SendMessages,
-            PermissionFlagsBits.AttachFiles,
-            PermissionFlagsBits.ReadMessageHistory,
-          ],
-        },
-        ...(config.ticketStaffRoleId
-          ? [
-              {
-                id: config.ticketStaffRoleId,
-                allow: [
-                  PermissionFlagsBits.ViewChannel,
-                  PermissionFlagsBits.SendMessages,
-                  PermissionFlagsBits.AttachFiles,
-                  PermissionFlagsBits.ReadMessageHistory,
-                ],
-              },
-            ]
-          : []),
-      ],
+      permissionOverwrites: overwrites,
     });
 
     const ticketData = {
@@ -225,7 +241,7 @@ export async function createTicket(
     const embed = createEmbed({
       title: `Ticket #${ticketNumber}`,
       description: `${member.toString()}, thanks for creating a ticket!\n\n**Reason:** ${reason}\n**Priority:** ${priorityInfo.emoji} ${priorityInfo.label}`,
-      color: priorityInfo.color,
+      color: isIsolated ? '#991b1b' : priorityInfo.color,
       fields: [
         { name: 'Status', value: '🟢 Open', inline: true },
         { name: 'Claimed By', value: 'Not claimed', inline: true },
@@ -235,7 +251,7 @@ export async function createTicket(
 
     const row = buildTicketControlRow();
 
-    if (ticketConfig.enablePriority) {
+    if (ticketConfig.enablePriority && !isIsolated) {
       row.addComponents(
         new ButtonBuilder()
           .setCustomId('ticket_priority:low')
@@ -250,7 +266,8 @@ export async function createTicket(
       );
     }
 
-    const staffMention = config.ticketStaffRoleId ? ` <@&${config.ticketStaffRoleId}>` : '';
+    const staffMention =
+      !isIsolated && config.ticketStaffRoleId ? ` <@&${config.ticketStaffRoleId}>` : '';
     const messageContent = `${member.toString()}${staffMention}`;
 
     const ticketMessage = await channel.send({
@@ -298,7 +315,7 @@ export async function closeTicket(channel, closer, reason = 'No reason provided'
       channel
     );
 
-    const config = await getGuildConfig(channel.client, channel.guild.id);
+    const config = (await getGuildConfig(channel.client, channel.guild.id)) || {};
     const dmOnClose = config.dmOnClose !== false;
     const closedCategoryId = config.ticketClosedCategoryId || null;
     let movedToClosedCategory = false;
@@ -693,7 +710,7 @@ export async function reopenTicket(channel, reopener) {
       );
     }
 
-    const config = await getGuildConfig(channel.client, channel.guild.id);
+    const config = (await getGuildConfig(channel.client, channel.guild.id)) || {};
     const openCategoryId = config.ticketCategoryId || null;
     let movedToOpenCategory = false;
     let openCategoryMoveFailed = false;
@@ -901,10 +918,13 @@ async function generateTranscript(channel) {
       .map((msg) => {
         const ts = new Date(msg.createdTimestamp).toISOString().replace('T', ' ').slice(0, 19);
         const author = escapeHtml(msg.author?.tag ?? msg.author?.username ?? 'Unknown');
+        const atts = [...msg.attachments.values()]
+          .map((a) => `<div><a href="${escapeHtml(a.url)}">${escapeHtml(a.name)}</a></div>`)
+          .join('');
         const content = escapeHtml(
-          msg.content || (msg.embeds.length ? '[embed]' : '[attachment]')
+          msg.content || (msg.embeds.length ? '[embed]' : msg.attachments.size ? '[attachment]' : '')
         );
-        return `<tr><td class="ts">${ts}</td><td class="author">${author}</td><td class="msg">${content}</td></tr>`;
+        return `<tr><td class="ts">${ts}</td><td class="author">${author}</td><td class="msg">${content}${atts}</td></tr>`;
       })
       .join('\n');
 
@@ -923,6 +943,7 @@ td{padding:4px 8px;border-bottom:1px solid #40444b;vertical-align:top}
 .ts{color:#72767d;white-space:nowrap;width:160px}
 .author{color:#7289da;white-space:nowrap;width:160px}
 .msg{word-break:break-word}
+a{color:#00a8fc}
 </style>
 </head>
 <body>
@@ -938,7 +959,8 @@ ${rows}
 </html>`;
 
     const buffer = Buffer.from(html, 'utf8');
-    const attachment = new AttachmentBuilder(buffer, { name: `ticket-${channel.id}.html` });
+    const safeName = channel.name.replace(/[^a-zA-Z0-9_-]/g, '') || channel.id;
+    const attachment = new AttachmentBuilder(buffer, { name: `transcript-${safeName}.html` });
 
     logger.info('✅ Successfully generated transcript', {
       channelId: channel.id,
@@ -947,7 +969,7 @@ ${rows}
       size: buffer.length,
     });
 
-    return attachment;
+    return { attachment, messageCount: messages.length };
   } catch (error) {
     logger.error('❌ Failed to generate transcript:', {
       channelId: channel.id,
@@ -1002,118 +1024,41 @@ export async function deleteTicket(channel, deleter) {
           ticketNumber,
         });
 
-        let attachment = null;
-        try {
-          attachment = await generateTranscript(channel);
-          if (attachment) {
-            logger.info('Transcript generated successfully, attempting to send', {
-              channelId: channel.id,
-              ticketNumber,
-            });
-          } else {
-            logger.warn('Transcript generation returned null', {
-              channelId: channel.id,
-              ticketNumber,
-            });
-          }
-        } catch (transcriptError) {
+        const transcriptResult = await generateTranscript(channel).catch((err) => {
           logger.error('Error during transcript generation', {
             channelId: channel.id,
             ticketNumber,
-            error: transcriptError.message,
+            error: err?.message,
+          });
+          return null;
+        });
+
+        if (transcriptResult?.attachment) {
+          await logTicketEvent({
+            client: channel.client,
+            guildId: channel.guild.id,
+            event: {
+              type: 'transcript',
+              category: ticketData.category || undefined,
+              ticketId: channel.id,
+              ticketNumber,
+              userId: ticketData.userId,
+              executorId: deleter.id,
+              reason: ticketData.closeReason || ticketData.reason || undefined,
+              attachments: [transcriptResult.attachment],
+              metadata: {
+                messageCount: transcriptResult.messageCount,
+              },
+            },
           });
         }
 
-        if (attachment) {
-          try {
-            const guildConfig = await getGuildConfig(channel.client, channel.guild.id);
-            const ticketCategory =
-              ticketData?.category ||
-              ticketData?.data?.category ||
-              (channel.name?.startsWith('staff-report-') ? 'report_staff' : null);
-            const isStaffReport = ticketCategory === 'report_staff';
-
-            const targetChannelId = isStaffReport
-              ? process.env.TICKETS_STAFF_TRANSCRIPTS_CHANNEL_ID ||
-                process.env.TICKETS_ADMIN_LOG_CHANNEL_ID ||
-                null
-              : guildConfig.ticketTranscriptChannelId;
-
-            if (!targetChannelId) {
-              logger.warn(
-                isStaffReport
-                  ? 'No admin/staff transcript channel configured, skipping transcript send'
-                  : 'No transcript channel configured, skipping transcript send',
-                {
-                  channelId: channel.id,
-                  ticketNumber,
-                  category: ticketCategory,
-                }
-              );
-            } else {
-              const transcriptChannel = await channel.client.channels
-                .fetch(targetChannelId)
-                .catch(() => null);
-
-              if (!transcriptChannel) {
-                logger.error('Could not fetch transcript channel', {
-                  channelId: channel.id,
-                  transcriptChannelId: targetChannelId,
-                  category: ticketCategory,
-                });
-              } else if (!transcriptChannel.isSendable()) {
-                logger.error('Transcript channel exists but is not sendable', {
-                  channelId: channel.id,
-                  transcriptChannelId: transcriptChannel.id,
-                  category: ticketCategory,
-                });
-              } else {
-                const displayNumber = resolveTicketNumber(ticketData, channel.id);
-                const transcriptEmbed = buildStandardLogEmbed({
-                  color: isStaffReport ? 0x991b1b : 0x3498db,
-                  title: isStaffReport ? 'Staff Report Transcript' : 'Ticket Transcript',
-                  description: [
-                    formatLogLine('Ticket', `#${displayNumber}`),
-                    formatLogLine('Channel', `#${channel.name}`),
-                    ...(ticketCategory ? [formatLogLine('Category', ticketCategory)] : []),
-                    formatLogLine('Generated', `<t:${Math.floor(Date.now() / 1000)}:F>`),
-                  ].join('\n'),
-                  footer: deleter?.username
-                    ? { text: `Deleted by ${deleter.username}`, iconURL: deleter.displayAvatarURL?.() }
-                    : undefined,
-                  timestamp: true,
-                });
-
-                await transcriptChannel.send({
-                  embeds: [transcriptEmbed],
-                  files: [attachment],
-                });
-
-                logger.info('✅ Transcript sent successfully', {
-                  channelId: channel.id,
-                  ticketNumber,
-                  transcriptChannelId: transcriptChannel.id,
-                  category: ticketCategory,
-                });
-              }
-            }
-          } catch (sendError) {
-            logger.error('Failed to send transcript to channel:', {
-              channelId: channel.id,
-              ticketNumber,
-              error: sendError.message,
-            });
-          }
-        }
-
-        await deleteTicketData(channel.guild.id, channel.id);
-        await channel.delete('Ticket deleted').catch((deleteError) => {
-          logger.warn(`Failed to delete ticket channel ${channel.id}: ${deleteError.message}`);
-        });
-      } catch (timeoutError) {
-        logger.error('Error during delayed ticket deletion:', {
+        await channel.delete(`Ticket deleted by ${deleter.tag}`);
+      } catch (deleteError) {
+        logger.error('Failed to delete ticket channel after transcript', {
           channelId: channel.id,
-          error: timeoutError.message,
+          ticketNumber,
+          error: deleteError?.message,
         });
       }
     }, TICKET_DELETE_DELAY_MS);
