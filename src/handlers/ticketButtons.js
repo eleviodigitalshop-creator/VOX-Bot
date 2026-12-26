@@ -537,6 +537,45 @@ const transcriptTicketHandler = {
         context.ticketData ||
         (await getTicketData(interaction.guildId, interaction.channel.id).catch(() => null));
 
+      const config = (await getGuildConfig(client, interaction.guildId)) || {};
+      const isStaffReport = ticketData?.category === 'report_staff';
+
+      const transcriptChannelId = isStaffReport
+        ? config.staffReportLogChannelId ||
+          config.staffReportLogsChannelId ||
+          process.env.ADMIN_TICKETS_LOG_CHANNEL_ID ||
+          null
+        : config.ticketTranscriptChannelId ||
+          process.env.TICKET_TRANSCRIPTS_CHANNEL_ID ||
+          null;
+
+      let targetChannel = transcriptChannelId
+        ? interaction.guild.channels.cache.get(transcriptChannelId) ||
+          (await interaction.guild.channels.fetch(transcriptChannelId).catch(() => null))
+        : null;
+
+      if (!targetChannel && !isStaffReport) {
+        targetChannel =
+          interaction.guild.channels.cache.find(
+            (ch) => ch.isTextBased?.() && ch.name === 'transcripts'
+          ) || null;
+      }
+
+      if (!targetChannel?.isTextBased?.()) {
+        await interaction.editReply({
+          embeds: [
+            createEmbed({
+              title: 'Canal lipsă',
+              description: isStaffReport
+                ? 'Canalul privat de log pentru `report_staff` nu este configurat.'
+                : 'Setează canalul de transcripturi în `/ticket dashboard` (sau creează `#transcripts`).',
+              color: 'error',
+            }),
+          ],
+        });
+        return;
+      }
+
       const transcriptResult = await generateTranscript(interaction.channel, ticketData);
       if (!transcriptResult?.attachment) {
         await interaction.editReply({
@@ -551,28 +590,19 @@ const transcriptTicketHandler = {
         return;
       }
 
-      const config = (await getGuildConfig(client, interaction.guildId)) || {};
-      const isStaffReport = ticketData?.category === 'report_staff';
-      const transcriptChannelId = isStaffReport
-        ? config.staffReportLogChannelId || process.env.ADMIN_TICKETS_LOG_CHANNEL_ID || null
-        : config.ticketTranscriptChannelId || null;
-
-      if (transcriptChannelId && transcriptChannelId !== interaction.channel.id) {
-        const targetChannel =
-          interaction.guild.channels.cache.get(transcriptChannelId) ||
-          (await interaction.guild.channels.fetch(transcriptChannelId).catch(() => null));
-
-        if (targetChannel?.isTextBased?.()) {
-          await targetChannel.send({
-            content: `Transcript generat de ${interaction.user} pentru **${interaction.channel.name}** (${transcriptResult.messageCount} mesaje). Fișierul HTML este atașat privat în răspunsul butonului pentru a evita preview-ul din canal.`,
-            allowedMentions: { parse: [] },
-          });
-        }
-      }
+      await targetChannel.send({
+        content: `📄 Transcript generat de ${interaction.user} pentru **${interaction.channel.name}** (${transcriptResult.messageCount} mesaje).`,
+        files: [transcriptResult.attachment],
+        allowedMentions: { parse: [] },
+      });
 
       await interaction.editReply({
-        content: `Transcript generat (${transcriptResult.messageCount} mesaje).`,
-        files: [transcriptResult.attachment],
+        embeds: [
+          successEmbed(
+            'Transcript trimis',
+            `Transcriptul (${transcriptResult.messageCount} mesaje) a fost trimis în ${targetChannel}.`
+          ),
+        ],
       });
     } catch (error) {
       await sendFallbackError(
