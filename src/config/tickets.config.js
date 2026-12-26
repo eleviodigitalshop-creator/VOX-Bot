@@ -1,4 +1,4 @@
-module.exports = {
+export default {
   categories: {
     report_staff: {
       parentCategoryId: process.env.TICKET_CAT_STAFF_REPORT,
