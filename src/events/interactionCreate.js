@@ -22,10 +22,10 @@ const {
   claimTicketHandler,
   unclaimTicketHandler,
   reopenTicketHandler,
+  transcriptTicketHandler,
   deleteTicketHandler,
   pinTicketHandler,
   priorityTicketHandler,
-  transcriptTicketHandler,
 } = ticketButtonHandlers;
 
 const SUPPORT_TEAM_PING = [process.env.ROLE_SUPPORT_TEAM].filter(Boolean);
@@ -39,7 +39,7 @@ const TICKET_META = {
       process.env.TICKETS_STAFF_REPORT_CAT ||
       process.env.TICKET_CAT_STAFF_REPORT ||
       null,
-    staffRoleIds: [], // Strict izolat: doar Admin/Owner + bot
+    staffRoleIds: [],
     logChannelId:
       ticketsConfig?.categories?.report_staff?.logChannelId ||
       process.env.ADMIN_TICKETS_LOG_CHANNEL_ID ||
