@@ -12,7 +12,10 @@ import { logTicketEvent } from '../utils/ticket/ticketLogging.js';
 import { pgDb, initializeDatabase } from '../utils/database.js';
 import { logger } from '../utils/logger.js';
 import ticketsConfig from '../config/tickets.config.js';
-import {
+import { generateTranscript } from '../services/ticket.js';
+import * as ticketButtonHandlers from '../handlers/ticketButtons.js';
+
+const {
   createTicketModalHandler,
   closeTicketHandler,
   closeTicketModalHandler,
@@ -22,7 +25,10 @@ import {
   deleteTicketHandler,
   pinTicketHandler,
   priorityTicketHandler,
-} from '../handlers/ticketButtons.js';
+  transcriptTicketHandler,
+} = ticketButtonHandlers;
+
+const SUPPORT_TEAM_PING = [process.env.ROLE_SUPPORT_TEAM].filter(Boolean);
 
 const TICKET_META = {
   report_staff: {
@@ -59,7 +65,7 @@ const TICKET_META = {
       ticketsConfig?.categories?.report_member?.logChannelId ||
       process.env.TICKET_LOG_CHANNEL_ID ||
       null,
-    pingRoleIds: [process.env.ROLE_SUPPORT_TEAM].filter(Boolean),
+    pingRoleIds: SUPPORT_TEAM_PING,
     secret: false,
   },
   partnerships: {
@@ -75,7 +81,7 @@ const TICKET_META = {
       ticketsConfig?.categories?.partnerships?.logChannelId ||
       process.env.TICKET_LOG_CHANNEL_ID ||
       null,
-    pingRoleIds: [],
+    pingRoleIds: SUPPORT_TEAM_PING,
     secret: false,
   },
   questions: {
@@ -96,7 +102,7 @@ const TICKET_META = {
       ticketsConfig?.categories?.questions?.logChannelId ||
       process.env.TICKET_LOG_CHANNEL_ID ||
       null,
-    pingRoleIds: [process.env.ROLE_SUPPORT_TEAM].filter(Boolean),
+    pingRoleIds: SUPPORT_TEAM_PING,
     secret: false,
   },
 };
@@ -128,6 +134,44 @@ async function getSqlPool(client) {
     return client.db;
   }
   return null;
+}
+
+async function handleTranscriptButtonFallback(interaction, client) {
+  if (transcriptTicketHandler?.execute) {
+    await transcriptTicketHandler.execute(interaction, client);
+    return;
+  }
+
+  await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+
+  const channel = interaction.channel;
+  if (!channel || !interaction.guildId) {
+    await interaction.editReply({ content: 'Canal invalid pentru transcript.' });
+    return;
+  }
+
+  const sqlPool = await getSqlPool(client);
+  let ticketData = null;
+  if (sqlPool) {
+    const res = await sqlPool
+      .query(
+        `SELECT data FROM ticket_data WHERE guild_id = $1 AND channel_id = $2 LIMIT 1`,
+        [interaction.guildId, channel.id]
+      )
+      .catch(() => null);
+    ticketData = res?.rows?.[0]?.data || null;
+  }
+
+  const result = await generateTranscript(channel, ticketData);
+  if (!result?.attachment) {
+    await interaction.editReply({ content: 'Nu am putut genera transcriptul.' });
+    return;
+  }
+
+  await interaction.editReply({
+    content: `Transcript generat (${result.messageCount} mesaje).`,
+    files: [result.attachment],
+  });
 }
 
 export async function handleTicketCreateSelect(interaction, client) {
@@ -339,6 +383,10 @@ export default {
         }
         if (id === 'ticket_reopen') {
           await reopenTicketHandler.execute(interaction, client);
+          return;
+        }
+        if (id === 'ticket_transcript' || id === 'ticket:transcript') {
+          await handleTranscriptButtonFallback(interaction, client);
           return;
         }
         if (id === 'ticket_delete') {
