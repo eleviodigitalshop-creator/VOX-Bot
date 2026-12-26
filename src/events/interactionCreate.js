@@ -9,7 +9,7 @@ import {
   PermissionFlagsBits,
 } from 'discord.js';
 import { logTicketEvent } from '../utils/ticket/ticketLogging.js';
-import { pgDb, initializeDatabase } from '../utils/database.js';
+import { pgDb, initializeDatabase, incrementTicketCounter } from '../utils/database.js';
 import { logger } from '../utils/logger.js';
 import ticketsConfig from '../config/tickets.config.js';
 import { generateTranscript } from '../services/ticket.js';
@@ -134,6 +134,27 @@ async function getSqlPool(client) {
     return client.db;
   }
   return null;
+}
+
+async function resolveNextTicketNumber(sqlPool, guildId) {
+  if (typeof incrementTicketCounter === 'function') {
+    try {
+      const counterNum = await incrementTicketCounter(guildId);
+      if (Number.isFinite(Number(counterNum)) && Number(counterNum) > 0) {
+        return Number(counterNum);
+      }
+    } catch (err) {
+      logger.warn('incrementTicketCounter failed, falling back to DB max:', err?.message);
+    }
+  }
+
+  const maxRes = await sqlPool.query(
+    `SELECT COALESCE(MAX((data->>'ticketNumber')::int), 0)::int AS max_num
+     FROM ticket_data
+     WHERE guild_id = $1`,
+    [guildId]
+  );
+  return (maxRes.rows[0]?.max_num || 0) + 1;
 }
 
 async function handleTranscriptButtonFallback(interaction, client) {
@@ -267,13 +288,7 @@ export async function handleTicketCreateSelect(interaction, client) {
     }
   }
 
-  const maxRes = await sqlPool.query(
-    `SELECT COALESCE(MAX((data->>'ticketNumber')::int), 0)::int AS max_num
-     FROM ticket_data
-     WHERE guild_id = $1`,
-    [interaction.guildId]
-  );
-  const ticketNumber = (maxRes.rows[0]?.max_num || 0) + 1;
+  const ticketNumber = await resolveNextTicketNumber(sqlPool, interaction.guildId);
   const formattedTicketNumber = String(ticketNumber).padStart(4, '0');
 
   const channel = await interaction.guild.channels.create({
@@ -285,7 +300,9 @@ export async function handleTicketCreateSelect(interaction, client) {
   });
 
   const ticketPayload = {
+    id: channel.id,
     ticketNumber,
+    userId: interaction.user.id,
     authorId: interaction.user.id,
     authorTag: interaction.user.tag,
     category,
@@ -333,6 +350,10 @@ export async function handleTicketCreateSelect(interaction, client) {
       userId: interaction.user.id,
       logChannelId: cfg.logChannelId,
       isolated: cfg.secret,
+      metadata: {
+        channelId: channel.id,
+        channelName: channel.name,
+      },
     },
   });
 
