@@ -927,9 +927,12 @@ export async function generateTranscript(channel, ticketData = null) {
 
     messages.sort((a, b) => a.createdTimestamp - b.createdTimestamp);
 
-    const ticketNum = ticketData?.ticketNumber
-      ? `#${String(ticketData.ticketNumber).padStart(4, '0')}`
-      : channel.name;
+    const rawNum = resolveTicketNumber(ticketData);
+    const paddedNum =
+      rawNum !== undefined && rawNum !== null && String(rawNum).trim() !== ''
+        ? String(rawNum).padStart(4, '0')
+        : null;
+    const ticketNum = paddedNum ? `#${paddedNum}` : channel.name;
     const category = escapeHtml(ticketData?.category || 'general');
     const isStaffReport = ticketData?.category === 'report_staff';
     const exportedAt = `${new Date().toISOString().replace('T', ' ').slice(0, 19)} UTC`;
@@ -1098,11 +1101,15 @@ export async function generateTranscript(channel, ticketData = null) {
 
     const buffer = Buffer.from(html, 'utf8');
     const safeName = channel.name.replace(/[^a-zA-Z0-9_-]/g, '') || channel.id;
-    const attachment = new AttachmentBuilder(buffer, { name: `transcript-${safeName}.html` });
+    const fileName = paddedNum
+      ? `transcript-ticket-${paddedNum}.html`
+      : `transcript-${safeName}.html`;
+    const attachment = new AttachmentBuilder(buffer, { name: fileName });
 
     logger.info('✅ Successfully generated HTML transcript', {
       channelId: channel.id,
       channelName: channel.name,
+      fileName,
       messageCount: messages.length,
       size: buffer.length,
     });
