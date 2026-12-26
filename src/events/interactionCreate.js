@@ -11,6 +11,7 @@ import {
 import { logTicketEvent } from '../utils/ticket/ticketLogging.js';
 import { pgDb, initializeDatabase } from '../utils/database.js';
 import { logger } from '../utils/logger.js';
+import ticketsConfig from '../config/tickets.config.js';
 import {
   createTicketModalHandler,
   closeTicketHandler,
@@ -27,39 +28,75 @@ const TICKET_META = {
   report_staff: {
     label: 'Report Staff',
     prefix: 'staff-report',
-    parentId: process.env.TICKETS_STAFF_REPORT_CAT || null,
-    staffRoleIds: [process.env.ROLE_ADMIN].filter(Boolean),
+    parentId:
+      ticketsConfig?.categories?.report_staff?.parentCategoryId ||
+      process.env.TICKETS_STAFF_REPORT_CAT ||
+      process.env.TICKET_CAT_STAFF_REPORT ||
+      null,
+    staffRoleIds: [], // Strict izolat: doar Admin/Owner + bot
+    logChannelId:
+      ticketsConfig?.categories?.report_staff?.logChannelId ||
+      process.env.ADMIN_TICKETS_LOG_CHANNEL_ID ||
+      null,
+    pingRoleIds: [],
     secret: true,
   },
   report_member: {
     label: 'Report Member',
     prefix: 'member-report',
-    parentId: process.env.TICKETS_MOD_CAT || null,
+    parentId:
+      ticketsConfig?.categories?.report_member?.parentCategoryId ||
+      process.env.TICKETS_MOD_CAT ||
+      process.env.TICKET_CAT_MEMBER_REPORT ||
+      null,
     staffRoleIds: [
       process.env.ROLE_MOD,
       process.env.ROLE_OPERATOR,
       process.env.ROLE_MANAGER,
       process.env.ROLE_ADMIN,
     ].filter(Boolean),
+    logChannelId:
+      ticketsConfig?.categories?.report_member?.logChannelId ||
+      process.env.TICKET_LOG_CHANNEL_ID ||
+      null,
+    pingRoleIds: [process.env.ROLE_SUPPORT_TEAM].filter(Boolean),
     secret: false,
   },
   partnerships: {
     label: 'Partnerships',
     prefix: 'partner',
-    parentId: process.env.TICKETS_PARTNER_CAT || null,
+    parentId:
+      ticketsConfig?.categories?.partnerships?.parentCategoryId ||
+      process.env.TICKETS_PARTNER_CAT ||
+      process.env.TICKET_CAT_PARTNERSHIPS ||
+      null,
     staffRoleIds: [process.env.ROLE_MANAGER, process.env.ROLE_ADMIN].filter(Boolean),
+    logChannelId:
+      ticketsConfig?.categories?.partnerships?.logChannelId ||
+      process.env.TICKET_LOG_CHANNEL_ID ||
+      null,
+    pingRoleIds: [],
     secret: false,
   },
   questions: {
     label: 'Întrebări',
     prefix: 'intrebari',
-    parentId: process.env.TICKETS_QUESTIONS_CAT || null,
+    parentId:
+      ticketsConfig?.categories?.questions?.parentCategoryId ||
+      process.env.TICKETS_QUESTIONS_CAT ||
+      process.env.TICKET_CAT_QUESTIONS ||
+      null,
     staffRoleIds: [
       process.env.ROLE_HELPER,
       process.env.ROLE_MOD,
       process.env.ROLE_OPERATOR,
       process.env.ROLE_MANAGER,
     ].filter(Boolean),
+    logChannelId:
+      ticketsConfig?.categories?.questions?.logChannelId ||
+      process.env.TICKET_LOG_CHANNEL_ID ||
+      null,
+    pingRoleIds: [process.env.ROLE_SUPPORT_TEAM].filter(Boolean),
     secret: false,
   },
 };
@@ -94,14 +131,30 @@ async function getSqlPool(client) {
 }
 
 export async function handleTicketCreateSelect(interaction, client) {
-  if (!interaction.isStringSelectMenu() || interaction.customId !== 'ticket:create') {
+  if (
+    !interaction.isStringSelectMenu() ||
+    (interaction.customId !== 'ticket:open_select' && interaction.customId !== 'ticket:create')
+  ) {
     return false;
   }
 
   const category = interaction.values?.[0];
   const cfg = TICKET_META[category];
   if (!cfg) {
-    return false;
+    await interaction.reply({
+      content: 'Categorie de tichet invalidă.',
+      flags: MessageFlags.Ephemeral,
+    });
+    return true;
+  }
+
+  if (cfg.secret && !isSnowflake(cfg.logChannelId)) {
+    logger.error('report_staff missing isolated logChannelId', { guildId: interaction.guildId });
+    await interaction.reply({
+      content: 'Canalul privat de log pentru Report Staff nu este configurat încă.',
+      flags: MessageFlags.Ephemeral,
+    });
+    return true;
   }
 
   const sqlPool = await getSqlPool(client);
@@ -155,35 +208,42 @@ export async function handleTicketCreateSelect(interaction, client) {
     },
   ];
 
-  for (const roleId of cfg.staffRoleIds) {
-    if (!isSnowflake(roleId)) continue;
-    overwrites.push({
-      id: roleId,
-      allow: [
-        PermissionFlagsBits.ViewChannel,
-        PermissionFlagsBits.SendMessages,
-        PermissionFlagsBits.ReadMessageHistory,
-      ],
-    });
+  if (!cfg.secret) {
+    for (const roleId of cfg.staffRoleIds) {
+      if (!isSnowflake(roleId)) continue;
+      overwrites.push({
+        id: roleId,
+        allow: [
+          PermissionFlagsBits.ViewChannel,
+          PermissionFlagsBits.SendMessages,
+          PermissionFlagsBits.ReadMessageHistory,
+          PermissionFlagsBits.AttachFiles,
+        ],
+      });
+    }
   }
 
-  const countRes = await sqlPool.query(
-    `SELECT COUNT(*)::int AS total FROM ticket_data WHERE guild_id = $1`,
+  const maxRes = await sqlPool.query(
+    `SELECT COALESCE(MAX((data->>'ticketNumber')::int), 0)::int AS max_num
+     FROM ticket_data
+     WHERE guild_id = $1`,
     [interaction.guildId]
   );
-  const ticketNumber = (countRes.rows[0]?.total || 0) + 1;
-  const formattedTicketNumber = String(ticketNumber).padStart(3, '0');
+  const ticketNumber = (maxRes.rows[0]?.max_num || 0) + 1;
+  const formattedTicketNumber = String(ticketNumber).padStart(4, '0');
 
   const channel = await interaction.guild.channels.create({
     name: `${cfg.prefix}-${formattedTicketNumber}`.slice(0, 95),
     type: ChannelType.GuildText,
     parent: isSnowflake(cfg.parentId) ? cfg.parentId : null,
+    topic: `ticket=${ticketNumber}|category=${category}|author=${interaction.user.id}`,
     permissionOverwrites: overwrites,
   });
 
   const ticketPayload = {
     ticketNumber,
     authorId: interaction.user.id,
+    authorTag: interaction.user.tag,
     category,
     status: 'open',
     createdAt: new Date().toISOString(),
@@ -208,7 +268,15 @@ export async function handleTicketCreateSelect(interaction, client) {
     .setDescription(`Salut <@${interaction.user.id}>, scrie aici detaliile și dovezile.`)
     .setTimestamp();
 
-  await channel.send({ embeds: [embed], components: [row] });
+  const pings = cfg.secret
+    ? ''
+    : cfg.pingRoleIds.filter(isSnowflake).map((id) => `<@&${id}>`).join(' ');
+
+  await channel.send({
+    content: pings || undefined,
+    embeds: [embed],
+    components: [row],
+  });
 
   await logTicketEvent({
     client,
@@ -219,6 +287,8 @@ export async function handleTicketCreateSelect(interaction, client) {
       ticketId: channel.id,
       ticketNumber,
       userId: interaction.user.id,
+      logChannelId: cfg.logChannelId,
+      isolated: cfg.secret,
     },
   });
 
@@ -237,7 +307,10 @@ export default {
   async execute(interaction, client) {
     try {
       if (interaction.isStringSelectMenu()) {
-        if (interaction.customId === 'ticket:create') {
+        if (
+          interaction.customId === 'ticket:open_select' ||
+          interaction.customId === 'ticket:create'
+        ) {
           await handleTicketCreateSelect(interaction, client);
           return;
         }
