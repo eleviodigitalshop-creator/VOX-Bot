@@ -156,25 +156,33 @@ const TICKET_EVENT_STYLES = {
 async function createTicketLogEmbed(guild, event) {
   const category = event.category || null;
   const rawNumber = event.ticketNumber;
-  const ticketRef =
+  const formattedNumber =
     rawNumber !== undefined && rawNumber !== null && String(rawNumber).trim() !== ''
-      ? `#${String(rawNumber).padStart(4, '0')}`
-      : event.ticketId
-        ? `<#${event.ticketId}>`
-        : 'Unknown';
+      ? String(rawNumber).padStart(4, '0')
+      : null;
+  const ticketRef = formattedNumber
+    ? `#${formattedNumber}`
+    : event.ticketId
+      ? `<#${event.ticketId}>`
+      : 'Unknown';
   const channelMention = event.ticketId ? `<#${event.ticketId}>` : null;
   const executorMention = event.executorId ? `<@${event.executorId}>` : null;
   const userMention = event.userId ? `<@${event.userId}>` : null;
 
   // Format diferit (mai strict) pentru report_staff
   if (category === 'report_staff') {
+    const channelLabel =
+      event.metadata?.channelName ||
+      (formattedNumber ? `staff-report-${formattedNumber}` : null) ||
+      (event.ticketId ? `id:${event.ticketId}` : null);
+
     const inlineFields = [
       { name: 'Ticket', value: ticketRef, inline: true },
       { name: 'Event', value: String(event.type || 'event').toUpperCase(), inline: true },
     ];
 
-    if (channelMention) {
-      inlineFields.push({ name: 'Channel', value: channelMention, inline: true });
+    if (channelLabel) {
+      inlineFields.push({ name: 'Channel', value: channelLabel, inline: true });
     }
 
     const fields = [];
