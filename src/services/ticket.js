@@ -267,8 +267,8 @@ export async function createTicket(
       );
     }
 
-    const staffMention =
-      !isIsolated && config.ticketStaffRoleId ? ` <@&${config.ticketStaffRoleId}>` : '';
+    const supportRoleId = config.ticketStaffRoleId || process.env.ROLE_SUPPORT_TEAM || null;
+    const staffMention = !isIsolated && supportRoleId ? ` <@&${supportRoleId}>` : '';
     const messageContent = `${member.toString()}${staffMention}`;
 
     const ticketMessage = await channel.send({
@@ -471,12 +471,17 @@ export async function closeTicket(channel, closer, reason = 'No reason provided'
     const controlRow = new ActionRowBuilder().addComponents(
       new ButtonBuilder()
         .setCustomId('ticket_reopen')
-        .setLabel('Reopen Ticket')
+        .setLabel('Redeschide')
         .setStyle(ButtonStyle.Success)
         .setEmoji('🔓'),
       new ButtonBuilder()
+        .setCustomId('ticket_transcript')
+        .setLabel('Transcript')
+        .setStyle(ButtonStyle.Primary)
+        .setEmoji('📄'),
+      new ButtonBuilder()
         .setCustomId('ticket_delete')
-        .setLabel('Delete Ticket')
+        .setLabel('Șterge definitiv')
         .setStyle(ButtonStyle.Danger)
         .setEmoji('🗑️')
     );
@@ -935,6 +940,15 @@ export async function generateTranscript(channel, ticketData = null) {
     const ticketNum = paddedNum ? `#${paddedNum}` : channel.name;
     const category = escapeHtml(ticketData?.category || 'general');
     const isStaffReport = ticketData?.category === 'report_staff';
+    const statusLabel = escapeHtml(ticketData?.status || 'closed');
+    const reasonLabel = escapeHtml(ticketData?.closeReason || ticketData?.reason || 'Nespecificat');
+    const createdAtLabel = escapeHtml(
+      ticketData?.createdAt
+        ? new Date(ticketData.createdAt).toISOString().replace('T', ' ').slice(0, 19) + ' UTC'
+        : 'Nespecificat'
+    );
+    const guildNameLabel = escapeHtml(channel.guild?.name || 'Server');
+    const openedByLabel = escapeHtml(ticketData?.authorTag || ticketData?.userId || 'Nespecificat');
     const exportedAt = `${new Date().toISOString().replace('T', ' ').slice(0, 19)} UTC`;
 
     const renderedMessages = messages
@@ -1060,8 +1074,12 @@ export async function generateTranscript(channel, ticketData = null) {
   </header>
   <main class="container">
     <section class="meta-card">
-      <div><label>Tichet</label><span>${escapeHtml(ticketNum)}</span></div>
+      <div><label>Server</label><span>${guildNameLabel}</span></div>
+      <div><label>Deschis de</label><span>${openedByLabel}</span></div>
       <div><label>Categorie</label><span>${category}</span></div>
+      <div><label>Motiv</label><span>${reasonLabel}</span></div>
+      <div><label>Creat la</label><span>${createdAtLabel}</span></div>
+      <div><label>Status</label><span>${statusLabel}</span></div>
       <div><label>Mesaje</label><span>${messages.length}</span></div>
       <div><label>Exportat</label><span>${escapeHtml(exportedAt)}</span></div>
     </section>
@@ -1170,35 +1188,6 @@ export async function deleteTicket(channel, deleter) {
           ticketNumber,
         });
 
-        const transcriptResult = await generateTranscript(channel, ticketData).catch((err) => {
-          logger.error('Error during transcript generation', {
-            channelId: channel.id,
-            ticketNumber,
-            error: err?.message,
-          });
-          return null;
-        });
-
-        if (transcriptResult?.attachment) {
-          await logTicketEvent({
-            client: channel.client,
-            guildId: channel.guild.id,
-            event: {
-              type: 'transcript',
-              category: ticketData.category || undefined,
-              ticketId: channel.id,
-              ticketNumber,
-              userId: ticketData.userId,
-              executorId: deleter.id,
-              attachments: [transcriptResult.attachment],
-              metadata: {
-                messageCount: transcriptResult.messageCount,
-                channelName: channel.name,
-              },
-            },
-          });
-        }
-
         await deleteTicketData(channel.guild.id, channel.id).catch((dbErr) => {
           logger.warn('Failed to delete ticket record from DB before channel delete', {
             channelId: channel.id,
@@ -1208,7 +1197,7 @@ export async function deleteTicket(channel, deleter) {
 
         await channel.delete(`Ticket deleted by ${deleter.tag}`);
       } catch (deleteError) {
-        logger.error('Failed to delete ticket channel after transcript', {
+        logger.error('Failed to delete ticket channel', {
           channelId: channel.id,
           ticketNumber,
           error: deleteError?.message,
