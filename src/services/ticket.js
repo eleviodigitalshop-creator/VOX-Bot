@@ -316,6 +316,7 @@ export async function closeTicket(channel, closer, reason = 'No reason provided'
       await getTicketData(channel.guild.id, channel.id),
       channel
     );
+    const ticketId = ticketData.id || channel.id;
 
     const config = (await getGuildConfig(channel.client, channel.guild.id)) || {};
     const dmOnClose = config.dmOnClose !== false;
@@ -360,7 +361,7 @@ export async function closeTicket(channel, closer, reason = 'No reason provided'
             title: '🎫 Your Ticket Has Been Closed',
             description: `Your ticket **${channel.name}** has been closed.\n\n**Reason:** ${reason}\n**Closed by:** ${closer.tag}\n**Closed at:** <t:${Math.floor(Date.now() / 1000)}:F>\n\nThank you for using our support system! If you have any further questions, feel free to create a new ticket.`,
             color: '#e74c3c',
-            footer: { text: `Ticket ID: ${ticketData.id}` },
+            footer: { text: `Ticket ID: ${ticketId}` },
           });
 
           await ticketCreator.send({ embeds: [dmEmbed] });
@@ -465,7 +466,7 @@ export async function closeTicket(channel, closer, reason = 'No reason provided'
       title: 'Ticket Closed',
       description: `This ticket has been closed by ${closer}.\n**Reason:** ${reason}${dmOnClose ? '\n\n📩 A DM has been sent to the ticket creator.' : ''}`,
       color: '#e74c3c',
-      footer: { text: `Ticket ID: ${ticketData.id}` },
+      footer: { text: `Ticket ID: ${ticketId}` },
     });
 
     const controlRow = new ActionRowBuilder().addComponents(
@@ -908,9 +909,41 @@ function escapeHtml(text) {
     .replace(/'/g, '&#039;');
 }
 
-function getInitials(name) {
-  const clean = String(name || '?').trim();
-  return clean.slice(0, 2).toUpperCase();
+function formatRoTimestamp(ts) {
+  const d = new Date(ts);
+  const pad = (n) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+}
+
+function formatDiscordInline(raw) {
+  if (!raw) return '';
+  let html = escapeHtml(String(raw));
+
+  html = html.replace(/```([\s\S]*?)```/g, (_, code) => {
+    return `<div class="codeblock">${code.trim()}</div>`;
+  });
+
+  html = html.replace(/`([^`\n]+)`/g, '<code>$1</code>');
+  html = html.replace(/\|\|([\s\S]+?)\|\|/g, '<span class="spoiler">$1</span>');
+
+  html = html.replace(
+    /&lt;@!?(\d{17,20})&gt;/g,
+    '<span class="mention copyable" data-id="$1" data-tip="ID: $1 · apasă pentru copiere">@user</span>'
+  );
+
+  html = html.replace(
+    /&lt;@&amp;(\d{17,20})&gt;/g,
+    '<span class="mention copyable" data-id="$1" data-tip="ID: $1 · apasă pentru copiere">@role</span>'
+  );
+
+  html = html.replace(/^### (.+)$/gm, '<span class="md-h">$1</span>');
+  html = html.replace(/^## (.+)$/gm, '<span class="md-h">$1</span>');
+  html = html.replace(/^# (.+)$/gm, '<span class="md-h">$1</span>');
+
+  html = html.replace(/\*\*([\s\S]+?)\*\*/g, '<strong>$1</strong>');
+  html = html.replace(/\*(?!\*)([^*\n]+)\*/g, '<em>$1</em>');
+
+  return html;
 }
 
 export async function generateTranscript(channel, ticketData = null) {
@@ -938,182 +971,247 @@ export async function generateTranscript(channel, ticketData = null) {
         ? String(rawNum).padStart(4, '0')
         : null;
     const ticketNum = paddedNum ? `#${paddedNum}` : channel.name;
-    const category = escapeHtml(ticketData?.category || 'general');
     const isStaffReport = ticketData?.category === 'report_staff';
-    const statusLabel = escapeHtml(ticketData?.status || 'closed');
-    const reasonLabel = escapeHtml(ticketData?.closeReason || ticketData?.reason || 'Nespecificat');
-    const createdAtLabel = escapeHtml(
-      ticketData?.createdAt
-        ? new Date(ticketData.createdAt).toISOString().replace('T', ' ').slice(0, 19) + ' UTC'
-        : 'Nespecificat'
-    );
-    const guildNameLabel = escapeHtml(channel.guild?.name || 'Server');
-    const openedByLabel = escapeHtml(ticketData?.authorTag || ticketData?.userId || 'Nespecificat');
-    const exportedAt = `${new Date().toISOString().replace('T', ' ').slice(0, 19)} UTC`;
+
+    const guildName = channel.guild?.name || 'Server';
+    const openerName =
+      ticketData?.authorTag ||
+      ticketData?.authorName ||
+      ticketData?.userId ||
+      'Nespecificat';
+    const categoryLabel = ticketData?.category || 'General';
+    const reasonLabel =
+      ticketData?.closeReason || ticketData?.reason || 'Nespecificat';
+    const createdAtLabel = ticketData?.createdAt
+      ? formatRoTimestamp(ticketData.createdAt)
+      : 'Nespecificat';
+    const statusLabel = ticketData?.status || 'closed';
+
+    let prevAuthorId = null;
+    let prevTime = 0;
 
     const renderedMessages = messages
-      .map((msg) => {
-        const ts = `${new Date(msg.createdTimestamp).toISOString().replace('T', ' ').slice(0, 19)} UTC`;
-        const authorName = msg.author?.tag ?? msg.author?.username ?? 'Unknown';
-        const author = escapeHtml(authorName);
-        const initials = escapeHtml(getInitials(authorName));
+      .map((msg, idx) => {
+        const authorId = msg.author?.id || 'unknown';
+        const authorName =
+          msg.member?.displayName ||
+          msg.author?.globalName ||
+          msg.author?.username ||
+          'Unknown';
         const isBot = Boolean(msg.author?.bot);
-        const dataType = isBot ? 'bot' : 'user';
-        const avatarClass = isBot ? (isStaffReport ? 'avatar admin' : 'avatar bot') : 'avatar';
+        const avatarUrl =
+          !isStaffReport && typeof msg.author?.displayAvatarURL === 'function'
+            ? msg.author.displayAvatarURL({ extension: 'png', size: 64 })
+            : '';
+        const nameColor =
+          msg.member?.displayHexColor && msg.member.displayHexColor !== '#000000'
+            ? msg.member.displayHexColor
+            : isBot
+              ? '#fb923c'
+              : '#22d3ee';
 
-        const contentHtml = msg.content
-          ? `<div class="msg-text">${escapeHtml(msg.content)}</div>`
-          : '';
+        const grouped =
+          prevAuthorId === authorId &&
+          msg.createdTimestamp - prevTime < 5 * 60 * 1000 &&
+          msg.embeds.length === 0 &&
+          msg.attachments.size === 0;
 
-        const attachmentsHtml = msg.attachments.size
-          ? `<div class="attachments">${[...msg.attachments.values()]
-              .map(
-                (a) =>
-                  `<a class="att-link" href="${escapeHtml(a.url)}" target="_blank" rel="noopener">📎 ${escapeHtml(a.name)}</a>`
-              )
-              .join('')}</div>`
-          : '';
+        prevAuthorId = authorId;
+        prevTime = msg.createdTimestamp;
 
-        const embedsHtml = msg.embeds.length
-          ? msg.embeds
-              .map((emb) => {
-                const title = emb.title ? `<div class="embed-title">${escapeHtml(emb.title)}</div>` : '';
-                const desc = emb.description
-                  ? `<div class="embed-desc">${escapeHtml(emb.description)}</div>`
-                  : '';
-                const fields = emb.fields?.length
-                  ? `<div class="embed-fields">${emb.fields
-                      .map(
-                        (f) =>
-                          `<div><div class="field-name">${escapeHtml(f.name)}</div><div class="field-val">${escapeHtml(f.value)}</div></div>`
-                      )
-                      .join('')}</div>`
-                  : '';
-                return `<div class="embed">${title}${desc}${fields}</div>`;
-              })
-              .join('')
-          : '';
+        const timeShort = formatRoTimestamp(msg.createdTimestamp).slice(11, 16);
+        const bodyParts = [];
 
-        return `
-      <article class="msg" data-type="${dataType}">
-        <div class="${avatarClass}">${initials}</div>
-        <div class="msg-body">
-          <div class="msg-header">
-            <span class="author">${author}</span>
-            ${isBot ? '<span class="tag">APP</span>' : ''}
-            <span class="timestamp">${ts}</span>
-          </div>
-          ${contentHtml}
-          ${attachmentsHtml}
-          ${embedsHtml}
-        </div>
-      </article>`;
+        if (msg.content) {
+          bodyParts.push(`<div class="text">${formatDiscordInline(msg.content)}</div>`);
+        }
+
+        if (msg.attachments.size) {
+          for (const att of msg.attachments.values()) {
+            const isImg = /\.(png|jpe?g|gif|webp)(\?|$)/i.test(att.name || att.url || '');
+            if (isImg) {
+              bodyParts.push(
+                `<img class="attachment" src="${escapeHtml(att.url)}" alt="${escapeHtml(att.name || 'attachment')}">`
+              );
+            } else {
+              bodyParts.push(
+                `<div class="attachment-file"><a href="${escapeHtml(att.url)}" target="_blank" rel="noopener">📎 ${escapeHtml(att.name || 'fișier')}</a></div>`
+              );
+            }
+          }
+        }
+
+        if (msg.embeds.length) {
+          for (const emb of msg.embeds) {
+            const title = emb.title ? `<div class="embed-title">${escapeHtml(emb.title)}</div>` : '';
+            const desc = emb.description
+              ? `<div class="embed-desc">${formatDiscordInline(emb.description)}</div>`
+              : '';
+            bodyParts.push(`<div class="embed">${title}${desc}</div>`);
+          }
+        }
+
+        if (grouped) {
+          return `<div class="msg grouped" id="m${idx}"><time class="gutter-time" title="${escapeHtml(formatRoTimestamp(msg.createdTimestamp))}">${escapeHtml(timeShort)}</time><div class="body">${bodyParts.join('')}</div></div>`;
+        }
+
+        const avatarEl = avatarUrl
+          ? `<img class="avatar" src="${escapeHtml(avatarUrl)}" alt="">`
+          : `<div class="avatar"></div>`;
+
+        return `<div class="msg" id="m${idx}">${avatarEl}<div class="body"><div class="head"><span class="author copyable" data-id="${escapeHtml(authorId)}" data-tip="ID: ${escapeHtml(authorId)} · apasă pentru copiere" style="color:${escapeHtml(nameColor)}">${escapeHtml(authorName)}</span>${isBot ? '<span class="bot">BOT</span>' : ''}<span class="time">${escapeHtml(formatRoTimestamp(msg.createdTimestamp))}</span></div>${bodyParts.join('')}</div></div>`;
       })
       .join('\n');
+
+    const watermarks = Array.from({ length: 9 }, () => '<span>TRANSCRIPT</span>').join('');
 
     const html = `<!DOCTYPE html>
 <html lang="ro">
 <head>
-  <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Transcript ${escapeHtml(ticketNum)} — ${escapeHtml(channel.name)} | VOX-Bot</title>
-  <style>
-    :root {
-      --bg-app: #1e1f22; --bg-sidebar: #2b2d31; --bg-chat: #313338;
-      --bg-msg-hover: #2e3035; --border: #3f4147; --text-main: #dbdee1;
-      --text-muted: #949ba4; --text-bright: #f2f3f5; --accent: #5865f2;
-      --accent-soft: rgba(88, 101, 242, 0.16); --danger: #da373c;
-      --danger-soft: rgba(218, 55, 60, 0.15);
-      --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-      --sans: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
-    }
-    * { box-sizing: border-box; }
-    body { margin: 0; background: var(--bg-app); color: var(--text-main); font-family: var(--sans); }
-    .topbar { position: sticky; top: 0; z-index: 10; display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 14px 24px; background: var(--bg-sidebar); border-bottom: 1px solid var(--border); flex-wrap: wrap; }
-    .title { font-weight: 700; color: var(--text-bright); display: flex; gap: 10px; align-items: center; }
-    .badge { font-size: 11px; padding: 3px 8px; border-radius: 999px; background: var(--danger-soft); color: #ff7b7f; text-transform: uppercase; }
-    button, .filter-btn { font-family: inherit; font-size: 12.5px; font-weight: 600; color: var(--text-bright); background: #383a40; border: 1px solid #4e5058; border-radius: 6px; padding: 6px 12px; cursor: pointer; }
-    button.primary { background: var(--accent); border-color: var(--accent); }
-    .filter-btn.active { background: var(--accent-soft); border-color: var(--accent); color: #c9d0ff; }
-    .container { max-width: 1020px; margin: 24px auto 56px; padding: 0 20px; }
-    .meta-card { background: var(--bg-sidebar); border: 1px solid var(--border); border-radius: 10px; padding: 16px 20px; margin-bottom: 16px; display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 12px; }
-    .meta-card label { display: block; font-size: 11px; color: var(--text-muted); text-transform: uppercase; }
-    .meta-card span { font-family: var(--mono); font-weight: 600; color: var(--text-bright); }
-    .filters { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 12px; }
-    .search { margin-left: auto; min-width: 220px; background: var(--bg-sidebar); color: var(--text-bright); border: 1px solid var(--border); border-radius: 6px; padding: 6px 11px; font-size: 13px; }
-    .chat-box { background: var(--bg-chat); border: 1px solid var(--border); border-radius: 10px; overflow: hidden; }
-    .msg { display: flex; gap: 14px; padding: 14px 20px; border-bottom: 1px solid rgba(255,255,255,.04); }
-    .msg:last-child { border-bottom: none; }
-    .msg:hover { background: var(--bg-msg-hover); }
-    .avatar { width: 40px; height: 40px; border-radius: 50%; display: grid; place-items: center; font-weight: 700; color: #fff; background: var(--accent); flex-shrink: 0; }
-    .avatar.bot { background: #4752c4; }
-    .avatar.admin { background: #991b1b; }
-    .msg-header { display: flex; gap: 8px; align-items: center; margin-bottom: 4px; flex-wrap: wrap; }
-    .author { font-weight: 700; color: var(--text-bright); }
-    .tag { font-size: 10px; font-weight: 700; padding: 1px 6px; border-radius: 4px; background: var(--accent); color: #fff; }
-    .timestamp { font-size: 11.5px; color: var(--text-muted); font-family: var(--mono); }
-    .msg-text { white-space: pre-wrap; word-break: break-word; font-size: 14px; }
-    .attachments { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
-    .att-link { color: #00a8fc; font-size: 13px; text-decoration: none; background: var(--bg-sidebar); padding: 4px 8px; border-radius: 4px; border: 1px solid var(--border); }
-    .embed { margin-top: 8px; max-width: 540px; background: var(--bg-sidebar); border-left: 4px solid var(--accent); border-radius: 4px; padding: 10px 14px; }
-    .embed-title { font-weight: 700; color: var(--text-bright); margin-bottom: 4px; }
-    .embed-desc { font-size: 13px; }
-    .embed-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 8px; margin-top: 8px; }
-    .field-name { font-size: 11px; color: var(--text-muted); text-transform: uppercase; }
-    .field-val { font-size: 13px; color: var(--text-bright); }
-    @media print { .topbar, .filters { display: none; } body { background: #fff; color: #111; } .chat-box, .meta-card { background: #fff; border-color: #ddd; } }
-  </style>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Transcript Ticket ${escapeHtml(ticketNum)}</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    padding: 0 0 64px;
+    background: #313338;
+    color: #dbdee1;
+    font-family: "gg sans", "Noto Sans", Helvetica, Arial, sans-serif;
+    font-size: 16px;
+    line-height: 1.375;
+  }
+  .wrap { max-width: 900px; margin: 0 auto; padding: 24px 16px 0; }
+  .banner {
+    background: #2b2d31;
+    border: 1px solid #1e1f22;
+    border-radius: 12px;
+    padding: 20px 22px;
+    margin-bottom: 20px;
+  }
+  .banner h1 { margin: 0 0 4px; font-size: 22px; color: #f2f3f5; }
+  .banner p { margin: 0; color: #949ba4; font-size: 14px; }
+  table { width: 100%; border-collapse: collapse; margin-top: 14px; }
+  th { text-align: left; color: #949ba4; font-weight: 600; width: 130px; padding: 3px 0; vertical-align: top; }
+  td { color: #dbdee1; padding: 3px 0; word-break: break-word; }
+  .chat { padding-bottom: 24px; }
+  .msg { display: grid; grid-template-columns: 40px 1fr; column-gap: 16px; padding: 2px 16px; margin: 0 -16px; }
+  .msg:hover { background: #2e3035; }
+  .msg .avatar { width: 40px; height: 40px; border-radius: 50%; background: #5865f2; margin-top: 2px; object-fit: cover; }
+  .gutter-time { font-size: 11px; color: #949ba4; text-align: center; padding-top: 5px; opacity: 0; }
+  .msg.grouped:hover .gutter-time { opacity: 1; }
+  .body { min-width: 0; }
+  .head { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; padding-top: 2px; }
+  .author { font-weight: 500; font-size: 16px; }
+  .bot { background: #5865f2; color: #fff; font-size: 10px; font-weight: 700; border-radius: 4px; padding: 1px 4px; letter-spacing: .02em; position: relative; top: -1px; }
+  .time { color: #949ba4; font-size: 12px; }
+  .text { white-space: pre-wrap; overflow-wrap: anywhere; }
+  .md-h { font-weight: 700; color: #f2f3f5; font-size: 17px; }
+  .mention { background: rgba(88,101,242,.3); color: #dee0fc; border-radius: 3px; padding: 0 2px; font-weight: 500; }
+  .copyable { position: relative; cursor: pointer; }
+  .copyable::after {
+    content: attr(data-tip);
+    position: absolute;
+    left: 0;
+    bottom: 100%;
+    transform: translateY(-6px);
+    background: #111214;
+    color: #f2f3f5;
+    border: 1px solid #1e1f22;
+    font-size: 12px;
+    font-weight: 500;
+    padding: 4px 8px;
+    border-radius: 6px;
+    white-space: nowrap;
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity .12s ease;
+    z-index: 50;
+  }
+  .copyable:hover::after { opacity: 1; }
+  .copyable.copied::after { opacity: 1; background: #248046; border-color: #248046; }
+  code { background: #2b2d31; border-radius: 4px; padding: 1px 3px; font-family: Consolas, "Courier New", monospace; font-size: 14px; }
+  .codeblock { background: #2b2d31; border: 1px solid #1e1f22; border-radius: 6px; padding: 8px 10px; margin: 4px 0; white-space: pre-wrap; font-family: Consolas, "Courier New", monospace; font-size: 13px; }
+  .spoiler { background: #1e1f22; color: transparent; border-radius: 4px; padding: 0 2px; cursor: pointer; }
+  .spoiler:hover { color: inherit; background: #2b2d31; }
+  .attachment { max-width: 420px; max-height: 320px; border-radius: 8px; margin-top: 8px; display: block; }
+  .attachment-file { margin-top: 8px; }
+  .attachment-file a { color: #00a8fc; text-decoration: none; }
+  .embed { margin-top: 8px; border-left: 4px solid #5865f2; background: #2b2d31; border-radius: 0 6px 6px 0; padding: 10px 14px; max-width: 520px; }
+  .embed-title { font-weight: 600; color: #f2f3f5; margin-bottom: 4px; }
+  .embed-desc { color: #dbdee1; }
+  .watermark {
+    position: fixed;
+    inset: -25%;
+    pointer-events: none;
+    user-select: none;
+    z-index: 9999;
+    transform: rotate(-30deg);
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    grid-auto-rows: 1fr;
+    place-items: center;
+    opacity: 0.045;
+  }
+  .watermark span {
+    font-size: 64px;
+    font-weight: 800;
+    letter-spacing: 10px;
+    color: #ffffff;
+    white-space: nowrap;
+  }
+</style>
 </head>
 <body>
-  <header class="topbar">
-    <div class="title">
-      <span># ${escapeHtml(channel.name)}</span>
-      ${isStaffReport ? '<span class="badge">Report Staff • Izolat</span>' : ''}
-    </div>
-    <button class="primary" onclick="window.print()">Salvează / Printează PDF</button>
-  </header>
-  <main class="container">
-    <section class="meta-card">
-      <div><label>Server</label><span>${guildNameLabel}</span></div>
-      <div><label>Deschis de</label><span>${openedByLabel}</span></div>
-      <div><label>Categorie</label><span>${category}</span></div>
-      <div><label>Motiv</label><span>${reasonLabel}</span></div>
-      <div><label>Creat la</label><span>${createdAtLabel}</span></div>
-      <div><label>Status</label><span>${statusLabel}</span></div>
-      <div><label>Mesaje</label><span>${messages.length}</span></div>
-      <div><label>Exportat</label><span>${escapeHtml(exportedAt)}</span></div>
-    </section>
-    <div class="filters">
-      <button class="filter-btn active" data-filter="all">Toate (${messages.length})</button>
-      <button class="filter-btn" data-filter="user">Membru</button>
-      <button class="filter-btn" data-filter="bot">Bot</button>
-      <input id="search" class="search" type="search" placeholder="Caută în transcript..." />
-    </div>
-    <section class="chat-box">
-      ${renderedMessages || '<div class="msg"><div class="msg-body">Nu există mesaje în acest tichet.</div></div>'}
-    </section>
-  </main>
-  <script>
-    const btns = document.querySelectorAll('.filter-btn');
-    const search = document.getElementById('search');
-    const msgs = [...document.querySelectorAll('.msg')];
-    let filter = 'all';
-    function update() {
-      const q = search.value.trim().toLowerCase();
-      msgs.forEach((m) => {
-        const okType = filter === 'all' || m.dataset.type === filter;
-        const okQuery = !q || m.textContent.toLowerCase().includes(q);
-        m.style.display = okType && okQuery ? '' : 'none';
-      });
-    }
-    btns.forEach((b) => b.addEventListener('click', () => {
-      btns.forEach((x) => x.classList.remove('active'));
-      b.classList.add('active');
-      filter = b.dataset.filter;
-      update();
-    }));
-    search.addEventListener('input', update);
-  </script>
+<div class="watermark" aria-hidden="true">${watermarks}</div>
+<div class="wrap">
+  <div class="banner">
+    <h1>Transcript Ticket ${escapeHtml(ticketNum)}</h1>
+    <p>${escapeHtml(guildName)} • ${escapeHtml(channel.client?.user?.username || 'VOX-Bot')}${isStaffReport ? ' • Izolat' : ''}</p>
+    <table>
+      <tr><th>Server</th><td>${escapeHtml(guildName)}</td></tr>
+      <tr><th>Deschis de</th><td>${escapeHtml(openerName)}</td></tr>
+      <tr><th>Categorie</th><td>${escapeHtml(categoryLabel)}</td></tr>
+      <tr><th>Motiv</th><td>${escapeHtml(reasonLabel)}</td></tr>
+      <tr><th>Creat la</th><td>${escapeHtml(createdAtLabel)}</td></tr>
+      <tr><th>Status</th><td>${escapeHtml(statusLabel)}</td></tr>
+      <tr><th>Mesaje</th><td>${messages.length}</td></tr>
+    </table>
+  </div>
+  <div class="chat">
+${renderedMessages || '<div class="msg"><div class="body"><div class="text">Nu există mesaje.</div></div></div>'}
+  </div>
+</div>
+<script>
+document.addEventListener('click', function (event) {
+  var el = event.target.closest('[data-id]');
+  if (!el) return;
+  var id = el.getAttribute('data-id');
+  if (!id) return;
+  function done() {
+    var prev = el.getAttribute('data-tip');
+    el.setAttribute('data-tip', 'Copiat!');
+    el.classList.add('copied');
+    setTimeout(function () {
+      el.setAttribute('data-tip', prev);
+      el.classList.remove('copied');
+    }, 1300);
+  }
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(id).then(done, done);
+  } else {
+    var ta = document.createElement('textarea');
+    ta.value = id;
+    document.body.appendChild(ta);
+    ta.select();
+    try { document.execCommand('copy'); } catch (err) {}
+    document.body.removeChild(ta);
+    done();
+  }
+});
+</script>
 </body>
 </html>`;
 
@@ -1134,13 +1232,7 @@ export async function generateTranscript(channel, ticketData = null) {
 
     return { attachment, messageCount: messages.length };
   } catch (error) {
-    logger.error('❌ Failed to generate HTML transcript:', {
-      channelId: channel.id,
-      channelName: channel.name,
-      errorMessage: error.message,
-      errorName: error.name,
-      errorStack: error.stack,
-    });
+    logger.error('❌ Failed to generate HTML transcript:', error);
     return null;
   }
 }
@@ -1158,7 +1250,7 @@ export async function deleteTicket(channel, deleter) {
       title: 'Ticket Deleted',
       description: `🗑️ This ticket will be permanently deleted in ${TICKET_DELETE_DELAY_SECONDS} seconds.`,
       color: '#e74c3c',
-      footer: { text: `Ticket ID: ${ticketData.id}` },
+      footer: { text: `Ticket ID: ${ticketData.id || channel.id}` },
     });
 
     await channel.send({ embeds: [deleteEmbed] });
@@ -1184,7 +1276,7 @@ export async function deleteTicket(channel, deleter) {
       try {
         logger.debug('Starting ticket deletion process', {
           channelId: channel.id,
-          ticketId: ticketData.id,
+          ticketId: ticketData.id || channel.id,
           ticketNumber,
         });
 
