@@ -540,7 +540,13 @@ const transcriptTicketHandler = {
       const transcriptResult = await generateTranscript(interaction.channel, ticketData);
       if (!transcriptResult?.attachment) {
         await interaction.editReply({
-          embeds: [createEmbed({ title: 'Error', description: 'Nu am putut genera transcriptul.', color: 'error' })],
+          embeds: [
+            createEmbed({
+              title: 'Error',
+              description: 'Nu am putut genera transcriptul.',
+              color: 'error',
+            }),
+          ],
         });
         return;
       }
@@ -558,8 +564,8 @@ const transcriptTicketHandler = {
 
         if (targetChannel?.isTextBased?.()) {
           await targetChannel.send({
-            content: `Transcript generat de ${interaction.user} pentru **${interaction.channel.name}** (${transcriptResult.messageCount} mesaje).`,
-            files: [transcriptResult.attachment],
+            content: `Transcript generat de ${interaction.user} pentru **${interaction.channel.name}** (${transcriptResult.messageCount} mesaje). Fișierul HTML este atașat privat în răspunsul butonului pentru a evita preview-ul din canal.`,
+            allowedMentions: { parse: [] },
           });
         }
       }
