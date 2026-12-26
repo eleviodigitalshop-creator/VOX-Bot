@@ -3,6 +3,7 @@ import {
     PermissionFlagsBits,
     ChannelType,
     MessageFlags,
+    EmbedBuilder,
 } from 'discord.js';
 import { successEmbed } from '../../utils/embeds.js';
 import { logEvent } from '../../utils/moderation.js';
@@ -15,6 +16,8 @@ const TEXT_CHANNEL_TYPES = [
     ChannelType.GuildText,
     ChannelType.GuildAnnouncement,
 ];
+
+const HEX_COLOR_REGEX = /^#?[0-9a-fA-F]{6}$/;
 
 function resolveTargetChannel(interaction) {
     const selected = interaction.options.getChannel('channel');
@@ -29,16 +32,23 @@ function resolveTargetChannel(interaction) {
     return interaction.channel;
 }
 
+function normalizeColor(rawColor) {
+    if (!rawColor) return '#2b2d31';
+    const trimmed = rawColor.trim();
+    if (!HEX_COLOR_REGEX.test(trimmed)) return '#2b2d31';
+    return trimmed.startsWith('#') ? trimmed : `#${trimmed}`;
+}
+
 export default {
     data: new SlashCommandBuilder()
         .setName('say')
-        .setDescription('Send a plain message as the bot')
+        .setDescription('Send a plain message or embed as the bot')
         .addStringOption((option) =>
             option
                 .setName('message')
-                .setDescription('The message the bot should send')
+                .setDescription('The message or embed description (supports \\n)')
                 .setRequired(true)
-                .setMaxLength(2000),
+                .setMaxLength(4000),
         )
         .addChannelOption((option) =>
             option
@@ -46,6 +56,25 @@ export default {
                 .setDescription('Channel to send in (defaults to the current channel)')
                 .addChannelTypes(...TEXT_CHANNEL_TYPES)
                 .setRequired(false),
+        )
+        .addBooleanOption((option) =>
+            option
+                .setName('embed')
+                .setDescription('Send inside a Discord embed (default: false)')
+                .setRequired(false),
+        )
+        .addStringOption((option) =>
+            option
+                .setName('color')
+                .setDescription('Embed hex color (e.g. #2b2d31 or #991b1b)')
+                .setRequired(false),
+        )
+        .addStringOption((option) =>
+            option
+                .setName('title')
+                .setDescription('Optional embed title')
+                .setRequired(false)
+                .setMaxLength(256),
         )
         .setDefaultMemberPermissions(PermissionFlagsBits.ManageMessages)
         .setDMPermission(false),
@@ -66,9 +95,19 @@ export default {
         }
 
         const rawMessage = interaction.options.getString('message');
-        const message = sanitizeInput(rawMessage, 2000);
+        const useEmbed = interaction.options.getBoolean('embed') ?? false;
+        const maxLen = useEmbed ? 4000 : 2000;
+        const sanitized = sanitizeInput(rawMessage, maxLen);
 
-        if (!message) {
+        if (!sanitized) {
+            return replyUserError(interaction, {
+                type: ErrorTypes.VALIDATION,
+                message: 'Message cannot be empty.',
+            });
+        }
+
+        const formattedMessage = sanitized.replace(/\\n/g, '\n').trim();
+        if (!formattedMessage) {
             return replyUserError(interaction, {
                 type: ErrorTypes.VALIDATION,
                 message: 'Message cannot be empty.',
@@ -100,23 +139,41 @@ export default {
             });
         }
 
-        const sentMessage = await channel.send({ content: message });
+        let payload;
+        if (useEmbed) {
+            const title = interaction.options.getString('title')?.trim();
+            const color = normalizeColor(interaction.options.getString('color'));
+            const embed = new EmbedBuilder()
+                .setColor(color)
+                .setDescription(formattedMessage.slice(0, 4096));
+
+            if (title) {
+                embed.setTitle(title.slice(0, 256));
+            }
+
+            payload = { embeds: [embed] };
+        } else {
+            payload = { content: formattedMessage.slice(0, 2000) };
+        }
+
+        const sentMessage = await channel.send(payload);
 
         await logEvent({
             client,
             guild: interaction.guild,
             event: {
-                action: 'Bot Message Sent',
+                action: useEmbed ? 'Bot Embed Sent' : 'Bot Message Sent',
                 target: `${channel} (${channel.id})`,
                 executor: `${interaction.user.tag} (${interaction.user.id})`,
-                reason: message.length > 200
-                    ? `${message.slice(0, 197)}...`
-                    : message,
+                reason: formattedMessage.length > 200
+                    ? `${formattedMessage.slice(0, 197)}...`
+                    : formattedMessage,
                 metadata: {
                     channelId: channel.id,
                     messageId: sentMessage.id,
                     moderatorId: interaction.user.id,
-                    messageLength: message.length,
+                    messageLength: formattedMessage.length,
+                    isEmbed: useEmbed,
                 },
             },
         });
@@ -124,7 +181,7 @@ export default {
         await InteractionHelper.safeEditReply(interaction, {
             embeds: [
                 successEmbed(
-                    'Message Sent',
+                    useEmbed ? 'Embed Sent' : 'Message Sent',
                     `Posted in ${channel}. [Jump to message](${sentMessage.url})`,
                 ),
             ],
