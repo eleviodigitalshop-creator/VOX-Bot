@@ -20,11 +20,20 @@ export async function logTicketEvent({ client, guildId, event }) {
       return;
     }
 
-    const config = await getGuildConfig(client, guildId);
+    const config = (await getGuildConfig(client, guildId)) || {};
     const category = event.category || event.metadata?.category || null;
 
-    const logChannelId = getLogChannelForEventType(config, event.type, category);
+    // Dacă router-ul a trimis deja un logChannelId explicit pentru report_staff, îl respectăm
+    const explicitLogChannelId = event.logChannelId || null;
+    const logChannelId =
+      category === 'report_staff'
+        ? explicitLogChannelId || getLogChannelForEventType(config, event.type, category)
+        : getLogChannelForEventType(config, event.type, category) || explicitLogChannelId;
+
     if (!logChannelId) {
+      if (category === 'report_staff') {
+        logger.warn(`Isolated log channel missing for report_staff in guild ${guildId}`);
+      }
       return;
     }
 
@@ -39,9 +48,16 @@ export async function logTicketEvent({ client, guildId, event }) {
       return;
     }
 
+    const requiredPerms =
+      Array.isArray(event.attachments) && event.attachments.length > 0
+        ? ['SendMessages', 'EmbedLinks', 'AttachFiles']
+        : ['SendMessages', 'EmbedLinks'];
+
     const permissions = channel.permissionsFor(guild.members.me);
-    if (!permissions || !permissions.has(['SendMessages', 'EmbedLinks'])) {
-      logger.warn(`Missing permissions in ticket log channel: ${logChannelId}`);
+    if (!permissions || !permissions.has(requiredPerms)) {
+      logger.warn(
+        `Missing permissions (${requiredPerms.join(', ')}) in ticket log channel: ${logChannelId}`
+      );
       return;
     }
 
@@ -54,7 +70,7 @@ export async function logTicketEvent({ client, guildId, event }) {
       messageOptions.allowedMentions = { parse: [] };
     }
 
-    if (event.attachments && event.attachments.length > 0) {
+    if (Array.isArray(event.attachments) && event.attachments.length > 0) {
       messageOptions.files = event.attachments;
     }
 
@@ -96,18 +112,19 @@ export async function logTicketFeedback({
 }
 
 function getLogChannelForEventType(config, eventType, category = null) {
-  // Loguri separate și izolate pentru report_staff
+  // Loguri strict separate și izolate pentru report_staff (fără fallback în logul general)
   if (category === 'report_staff') {
     return (
-      config.staffReportLogsChannelId ||
-      config.ticketTranscriptChannelId ||
+      config?.staffReportLogsChannelId ||
+      config?.staffReportLogChannelId ||
+      process.env.ADMIN_TICKETS_LOG_CHANNEL_ID ||
       null
     );
   }
 
   switch (eventType) {
     case 'transcript':
-      return config.ticketTranscriptChannelId || null;
+      return config?.ticketTranscriptChannelId || config?.ticketLogsChannelId || null;
 
     case 'open':
     case 'close':
@@ -118,7 +135,7 @@ function getLogChannelForEventType(config, eventType, category = null) {
     case 'pin':
     case 'unpin':
     case 'feedback':
-      return config.ticketLogsChannelId || null;
+      return config?.ticketLogsChannelId || null;
 
     default:
       return null;
@@ -138,8 +155,13 @@ const TICKET_EVENT_STYLES = {
 
 async function createTicketLogEmbed(guild, event) {
   const category = event.category || null;
-  const ticketNumber = event.ticketNumber || event.ticketId;
-  const ticketRef = ticketNumber ? `#${ticketNumber}` : 'Unknown';
+  const rawNumber = event.ticketNumber;
+  const ticketRef =
+    rawNumber !== undefined && rawNumber !== null && String(rawNumber).trim() !== ''
+      ? `#${String(rawNumber).padStart(4, '0')}`
+      : event.ticketId
+        ? `<#${event.ticketId}>`
+        : 'Unknown';
   const channelMention = event.ticketId ? `<#${event.ticketId}>` : null;
   const executorMention = event.executorId ? `<@${event.executorId}>` : null;
   const userMention = event.userId ? `<@${event.userId}>` : null;
@@ -170,7 +192,7 @@ async function createTicketLogEmbed(guild, event) {
       inlineFields,
       fields,
       author: null,
-      footer: { text: 'TitanBot Ticketing • Restricted Audit' },
+      footer: { text: 'VOX-Bot Ticketing • Restricted Audit' },
     });
   }
 
@@ -179,10 +201,10 @@ async function createTicketLogEmbed(guild, event) {
     title: 'Ticket Event',
   };
 
-  let inlineFields = [];
-  let fields = [];
+  const inlineFields = [];
+  const fields = [];
   let author = null;
-  const footer = { text: 'TitanBot Ticketing' };
+  const footer = { text: 'VOX-Bot Ticketing' };
 
   if (category) {
     inlineFields.push({ name: 'Category', value: category, inline: true });
@@ -338,16 +360,19 @@ async function createTicketLogEmbed(guild, event) {
 }
 
 export async function getTicketLoggingConfig(client, guildId) {
-  const config = await getGuildConfig(client, guildId);
+  const config = (await getGuildConfig(client, guildId)) || {};
+  const staffReportChannel =
+    config.staffReportLogsChannelId || config.staffReportLogChannelId || null;
+
   return {
     enabled: !!(
       config.ticketLogsChannelId ||
       config.ticketTranscriptChannelId ||
-      config.staffReportLogsChannelId
+      staffReportChannel
     ),
     lifecycleChannelId: config.ticketLogsChannelId || null,
     transcriptChannelId: config.ticketTranscriptChannelId || null,
-    staffReportLogsChannelId: config.staffReportLogsChannelId || null,
+    staffReportLogsChannelId: staffReportChannel,
   };
 }
 
