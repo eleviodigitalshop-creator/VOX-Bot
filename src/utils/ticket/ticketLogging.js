@@ -166,16 +166,19 @@ async function createTicketLogEmbed(guild, event) {
       ? `<#${event.ticketId}>`
       : 'Unknown';
   const channelMention = event.ticketId ? `<#${event.ticketId}>` : null;
+  const channelLabel =
+    event.metadata?.channelName ||
+    (formattedNumber
+      ? category === 'report_staff'
+        ? `staff-report-${formattedNumber}`
+        : `ticket-${formattedNumber}`
+      : null) ||
+    (event.ticketId ? `id:${event.ticketId}` : null);
   const executorMention = event.executorId ? `<@${event.executorId}>` : null;
   const userMention = event.userId ? `<@${event.userId}>` : null;
 
   // Format diferit (mai strict) pentru report_staff
   if (category === 'report_staff') {
-    const channelLabel =
-      event.metadata?.channelName ||
-      (formattedNumber ? `staff-report-${formattedNumber}` : null) ||
-      (event.ticketId ? `id:${event.ticketId}` : null);
-
     const inlineFields = [
       { name: 'Ticket', value: ticketRef, inline: true },
       { name: 'Event', value: String(event.type || 'event').toUpperCase(), inline: true },
@@ -261,6 +264,9 @@ async function createTicketLogEmbed(guild, event) {
         { name: 'Ticket', value: ticketRef, inline: true },
         { name: 'Deleted by', value: executorMention || 'Unknown', inline: true }
       );
+      if (channelLabel) {
+        inlineFields.push({ name: 'Channel', value: channelLabel, inline: true });
+      }
       break;
 
     case 'claim':
@@ -301,6 +307,9 @@ async function createTicketLogEmbed(guild, event) {
         { name: 'Ticket', value: ticketRef, inline: true },
         { name: 'Creator', value: userMention || 'Unknown', inline: true }
       );
+      if (channelLabel) {
+        inlineFields.push({ name: 'Channel', value: channelLabel, inline: true });
+      }
       if (event.metadata?.messageCount) {
         inlineFields.push({
           name: 'Messages',
