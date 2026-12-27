@@ -30,6 +30,13 @@ export default {
 
       logger.debug(`Message received from ${message.author.tag}: ${message.content}`);
 
+      const staffStats = client?.staffStats || message.client?.staffStats;
+      if (staffStats) {
+        staffStats
+          .incrementStat(message.guild.id, message.author.id, 'messages', 1)
+          .catch((err) => logger.warn('[STAFF-STATS] Failed to increment message stat:', err.message));
+      }
+
       const countingProcessed = await handleCountingGame(message, client);
       if (countingProcessed) {
         return;
